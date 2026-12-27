@@ -113,13 +113,18 @@ import {
   alertLevelFor,
   alertMods,
   alertPhaseFor,
+  applyExposure,
   counterRange,
   effectiveAlert,
   enterAlertCooldown,
+  exposureMods,
+  exposureTier,
   fmtRange,
   intentFor,
   interruptsBurst,
   investigateChance,
+  nightWatchFor,
+  noiseFor,
   sootheChance,
   tramPassTurn,
   type Battle,
@@ -727,7 +732,7 @@ function makeRng(seed: number) {
       appSrc.includes("chooseMainlineB") &&
       appSrc.includes("追蹤主線 B"),
   );
-  check(G, "更新日誌版本已更新", changelogSrc.includes('GAME_VERSION = "v0.9.11"'));
+  check(G, "更新日誌版本已更新", changelogSrc.includes('GAME_VERSION = "v0.9.12"'));
 
   // ---- 第二章「未寫名嘅失物」----
   const ch1Done = ["mb1-accepted", "mb1-lost-key", "mb1-echo-voice", "mb1-returned"];
@@ -1280,6 +1285,61 @@ function makeRng(seed: number) {
       fakeBattle.alertCooldownUntil === 19 && fakeBattle.focus === 1 &&
       fakeBattle.log.length === 1 &&
       !enterAlertCooldown(fakeBattle, "再入", 2));
+
+  // 燈火噪音暴露（v0.9.12 合併招牌機制）
+  check(G, "暴露四級邊界（30/60/85）",
+    exposureTier(0) === 0 && exposureTier(29) === 0 && exposureTier(30) === 1 &&
+      exposureTier(59) === 1 && exposureTier(60) === 2 && exposureTier(84) === 2 &&
+      exposureTier(85) === 3 && exposureTier(100) === 3);
+  check(G, "更漏一至五更、三更起噪音 ×1.5、潛行唔受影響",
+    nightWatchFor(1).label === "一更" && nightWatchFor(7).label === "三更" &&
+      nightWatchFor(99).label === "五更" &&
+      noiseFor("attack", 1) === 10 && noiseFor("attack", 7) === 15 &&
+      noiseFor("soothe", 7) === 3 && noiseFor("stealth", 7) === -25 &&
+      noiseFor("night-rule", 7) === 0);
+  check(G, "暴露修正取捨（開燈查攻加成、熄燈安撫穩、眾目反擊痛）",
+    exposureMods(20, true).investigateChance === 8 &&
+      exposureMods(20, false).investigateChance === -8 &&
+      exposureMods(20, false).sootheChance === 12 &&
+      exposureMods(90, true).counter === 2 &&
+      exposureMods(90, false).counter === 1 &&
+      exposureMods(90, true).sootheChance === -10 &&
+      exposureMods(20, true).attack === 3 && exposureMods(20, false).attack === 0);
+  const expBattle = {
+    loc, turn: 1, exposure: 20, lampOn: true, exposurePeak: 20,
+    resentment: 50, log: [] as string[],
+  } as unknown as Battle;
+  applyExposure(expBattle, "attack", false);
+  check(G, "暴露結算：開燈攻擊 +16、跨級有 log、峰值更新",
+    expBattle.exposure === 36 && expBattle.exposurePeak === 36 &&
+      expBattle.log.length === 1);
+  expBattle.lampOn = false;
+  applyExposure(expBattle, "stealth", false);
+  check(G, "暴露結算：熄燈潛行 −31 降返隱蔽",
+    expBattle.exposure === 5 && exposureTier(expBattle.exposure) === 0);
+  const crowdBattle = {
+    loc, turn: 1, exposure: 80, lampOn: true, exposurePeak: 80,
+    resentment: 50, log: [] as string[],
+  } as unknown as Battle;
+  applyExposure(crowdBattle, "attack", false);
+  const resentmentAfterCrowd = crowdBattle.resentment;
+  applyExposure(crowdBattle, "attack", false);
+  check(G, "眾目增援只喺衝入嗰下觸發（怨氣 +6、唔重複）",
+    crowdBattle.exposure === 100 && resentmentAfterCrowd === 56 &&
+      crowdBattle.resentment === 56);
+  const coverBattle = {
+    loc, turn: 1, exposure: 20, lampOn: true, exposurePeak: 20,
+    resentment: 50, log: [] as string[],
+  } as unknown as Battle;
+  applyExposure(coverBattle, "attack", true);
+  check(G, "掩體入面暴露升幅減半（+16→+8）", coverBattle.exposure === 28);
+  check(G, "燈火入成功率／反擊範圍（顯示同結算同一條式）",
+    investigateChance(g, { knowledge: 0 }, { exposure: 20, lampOn: true }) >
+      investigateChance(g, { knowledge: 0 }, { exposure: 20, lampOn: false }) &&
+      counterRange(g,
+        { loc, turn: 1, phase2: false, firstCase: false, alertCooldownUntil: 0, exposure: 90, lampOn: true },
+        { band: "mid", cover: "none", dist: 5 }, "attack").normal[0] ===
+        open.normal[0] + 2);
 
   // 結構守門：純邏輯模組唔准拖 React／Three，App 繼續收細
   const appSrc = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");

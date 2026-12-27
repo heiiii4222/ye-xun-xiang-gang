@@ -107,6 +107,13 @@ export interface Battle {
   /** 屏息潛行（潛行類參考）：冷卻循環數；潛行後下一次調查真相加成 */
   stealthCooldown: number;
   stealthBonus: boolean;
+  /** 燈火噪音暴露值 0-100（v0.9.12 合併招牌機制）：燈火同噪音共用一條值，
+   *  開燈／嘈吵招式推高，熄燈／潛行／安撫拉低；分隱蔽／微光／暴露／眾目四級。 */
+  exposure: number;
+  /** 燈火開關：開燈照得清（調查／攻擊加成）但暴露升；熄燈安撫穩、反擊輕，但調查難 */
+  lampOn: boolean;
+  /** 今場暴露最高去到幾多（隱蔽結案獎勵／眾目稀有加成） */
+  exposurePeak: number;
 }
 
 // FOCUS_MAX 喺 game/balance.ts
@@ -127,16 +134,92 @@ export function interruptsBurst(kind: string, sootheOk: boolean): boolean {
   );
 }
 
+// ---------- 燈火噪音暴露（v0.9.12：燈火更漏 × 噪音暴露合併） ----------
+// 一條暴露值同時食燈火同噪音：開燈每回合 +6、熄燈 −6；招式噪音另計，
+// 三更之後夜深人靜，聲傳得遠，正噪音 ×1.5。掩體入面正增幅減半。
+// 四級取捨唔係齋罰：暴露高 = 線索照得清（調查加成）但反擊痛、眾目引增援；
+// 暴露低 = 安撫穩、反擊輕，成場隱蔽結案仲有獎勵。更漏（一至五更）
+// 同天光警戒並行：更漏管噪音傳播，警戒管天光升溫，兩條時鐘唔重疊。
+export type ExposureTier = 0 | 1 | 2 | 3;
+export const EXPOSURE_TIER_LABEL = ["隱蔽", "微光", "暴露", "眾目"] as const;
+export function exposureTier(v: number): ExposureTier {
+  return v >= 85 ? 3 : v >= 60 ? 2 : v >= 30 ? 1 : 0;
+}
+export function nightWatchFor(turn: number): { index: number; label: string } {
+  const index = Math.min(4, Math.floor((Math.max(1, turn) - 1) / 3));
+  return { index, label: ["一更", "二更", "三更", "四更", "五更"][index] ?? "五更" };
+}
+/** 招式噪音表（唯一標準，UI 提示同結算共用）：攻擊最嘈、安撫最靜、潛行降暴露 */
+export function noiseFor(kind: string, turn: number): number {
+  const base =
+    kind === "attack" ? 10
+    : kind === "special" || kind === "active" || kind === "clue-skill" || kind === "class-solution" ? 8
+    : kind === "investigate" ? 4
+    : kind === "dodge" ? 3
+    : kind === "soothe" ? 2
+    : kind === "stealth" ? -25
+    : 0;
+  // 三更起夜深人靜：正噪音傳得遠 ×1.5（降暴露嘅潛行唔受影響）
+  return base > 0 && nightWatchFor(turn).index >= 2 ? Math.ceil(base * 1.5) : base;
+}
+export function exposureMods(exposure: number, lampOn: boolean) {
+  const tier = exposureTier(exposure);
+  return {
+    tier,
+    /** 反擊修正：暴露 +1、眾目 +2；熄燈暗處難捉 −1 */
+    counter: (tier >= 2 ? tier - 1 : 0) + (lampOn ? 0 : -1),
+    /** 調查成功率修正：開燈 +8／熄燈 −8，暴露越高線索越照得清（每級 +3） */
+    investigateChance: (lampOn ? 8 : -8) + tier * 3,
+    /** 調查真相修正：燈下睇得清 */
+    investigateTruth: (lampOn ? 4 : 0) + tier * 2,
+    /** 安撫成功率修正：熄燈 +8、隱蔽 +4；眾目圍觀 −10 */
+    sootheChance: (lampOn ? 0 : 8) + (tier === 0 ? 4 : tier === 3 ? -10 : 0),
+    /** 攻擊修正：開燈照住弱點 +3 */
+    attack: lampOn ? 3 : 0,
+  };
+}
+/** 每招結算後推暴露值：噪音 + 燈火 tick，跨級出 log，首次衝入眾目引增援。
+ *  推理／夜間規律定格唔經呢度（靜靜諗嘢唔加噪音）。 */
+export function applyExposure(b: Battle, kind: string, inCover: boolean): void {
+  const before = exposureTier(b.exposure);
+  let delta = noiseFor(kind, b.turn) + (b.lampOn ? 6 : -6);
+  if (inCover && delta > 0) delta = Math.ceil(delta / 2);
+  b.exposure = Math.max(0, Math.min(100, b.exposure + delta));
+  b.exposurePeak = Math.max(b.exposurePeak, b.exposure);
+  const after = exposureTier(b.exposure);
+  if (after > before) {
+    b.log.push(
+      after === 3
+        ? `燈火噪音衝入「眾目」（暴露 ${b.exposure}）：街坊圍埋嚟、更夫敲鑼，怪事借勢，怨氣 +6、反擊 +2、安撫 −10%——熄燈加屏息潛行先降得返落嚟。`
+        : `燈火噪音升到「${EXPOSURE_TIER_LABEL[after]}」（暴露 ${b.exposure}）：${after === 2 ? "怪事完全鎖定你，反擊 +1；但燈下線索照得更清，調查有加成。" : "你嘅燈火同聲浪開始俾怪事留意。"}想降返就熄燈、安撫或者屏息潛行。`,
+    );
+    if (after === 3) b.resentment = Math.min(b.loc.resentment, b.resentment + 6);
+  } else if (after < before) {
+    b.log.push(
+      `燈火噪音降返「${EXPOSURE_TIER_LABEL[after]}」（暴露 ${b.exposure}）：${after === 0 ? "你完全融入夜色，安撫 +4%，成場守得住隱蔽結案有獎勵。" : "怪事冇咁鎖定你，反擊壓力細返。"}`,
+    );
+  }
+}
+
 /** 調查成功率：掣面顯示同判定共用同一條式（知識真生效，唔係裝飾數字） */
-export function investigateChance(game: GameState, stats: { knowledge: number }): number {
-  return Math.min(
-    85,
-    35 +
+export function investigateChance(
+  game: GameState,
+  stats: { knowledge: number },
+  battle?: { exposure: number; lampOn: boolean },
+): number {
+  const lamp = battle ? exposureMods(battle.exposure, battle.lampOn).investigateChance : 0;
+  return Math.max(
+    5,
+    Math.min(
+      85,
+      lamp +
+        35 +
       stats.knowledge * 3 +
       (game.skills.includes("p8") ? 10 : 0) +
       (hasTalent(game, "t-clue-nose") ? 5 : 0) +
       (hasTalent(game, "t-everyone-waits") ? -10 : 0) + // Keystone 代價
-      (isEquippedId(game.equippedSlots, "newspaper") ? 10 + (game.equipLevels["newspaper"] ?? 0) * 4 : 0),
+        (isEquippedId(game.equippedSlots, "newspaper") ? 10 + (game.equipLevels["newspaper"] ?? 0) * 4 : 0),
+    ),
   );
 }
 
@@ -144,10 +227,12 @@ export function investigateChance(game: GameState, stats: { knowledge: number })
 export function sootheChance(
   game: GameState,
   stats: { knowledge: number },
-  battle: Pick<Battle, "truth" | "revealed" | "guardTurns" | "loc">,
+  battle: Pick<Battle, "truth" | "revealed" | "guardTurns" | "loc"> &
+    Partial<Pick<Battle, "exposure" | "lampOn">>,
   zone?: BattleZone,
 ): number {
   if (battle.truth >= 85) return 100;
+  const lamp = exposureMods(battle.exposure ?? 20, battle.lampOn ?? true).sootheChance;
   const weakVoice = battle.revealed && battle.guardTurns === 0 && battle.loc.weakness === "voice";
   // 3D 站位：貼身安撫聲到心到 +10%，拉太遠把聲散咗 −15%
   const zoneAdj = zone?.band === "near" ? 10 : zone?.band === "far" ? -15 : 0;
@@ -156,6 +241,7 @@ export function sootheChance(
     Math.min(
       100,
       zoneAdj +
+        lamp +
         35 +
       stats.knowledge * 4 +
       (game.classId === "medium" ? 10 : 0) + // 通靈師職業特性：安撫成功率 +10%
@@ -221,7 +307,8 @@ export function alertMods(loc: LocationDef, turn: number, cooldownUntil: number)
  *  改平衡只改一處，提示永遠唔會同實際傷害對唔上。 */
 export function counterRange(
   game: GameState,
-  b: Pick<Battle, "loc" | "turn" | "phase2" | "firstCase" | "alertCooldownUntil">,
+  b: Pick<Battle, "loc" | "turn" | "phase2" | "firstCase" | "alertCooldownUntil"> &
+    Partial<Pick<Battle, "exposure" | "lampOn">>,
   zone: BattleZone,
   kind: string,
 ): { normal: [number, number]; burst: [number, number]; drain: [number, number] } {
@@ -230,6 +317,7 @@ export function counterRange(
     b.loc.attack +
     (b.phase2 ? 1 : 0) +
     mods.counter +
+    exposureMods(b.exposure ?? 20, b.lampOn ?? true).counter +
     (b.loc.ruleId === "long-road" && kind === "investigate" ? 1 : 0);
   const reduce =
     (game.skills.includes("p2") ? 1 : 0) +
@@ -318,6 +406,8 @@ export function genericHint(b: Battle, game: GameState): string {
     return "提示（一）方向：留意意圖預告嘅顏色同形狀，蓄力爆發（▲）要打斷，遮蔽真相（◆）嗰回合唔好硬查。";
   }
   if (b.hintLevel === 1) {
+    if (b.exposure >= 85) return "提示（二）戰術：暴露衝入「眾目」，反擊 +2、安撫 −10%。撳「熄燈」再屏息潛行，暴露即刻跌返落嚟；開住燈連打只會越打越嘈。";
+    if (b.exposure >= 60) return "提示（二）戰術：暴露去到「暴露」級，反擊 +1，但燈下調查有加成——想追真相就趁而家查，想穩陣就熄燈安撫降暴露。";
     if (adapted) return `提示（二）戰術：怪事已經適應你連用「${b.streakKind}」，下一招換第二種，破適應仲有專注獎勵；閃避／特殊技都可以重置適應。`;
     if (b.focus <= 0) return "提示（二）戰術：專注用晒。攻擊可以回復專注，唔好企喺度捱打。";
     if (intent === "burst") return "提示（二）戰術：怨靈蓄力爆發緊——蓄力期間搖桿走入竹棚／電車站掩體或者拉遠，黑貓定格嗰陣用弱點攻擊／安撫打斷佢條，閃避無敵幀都避到。";

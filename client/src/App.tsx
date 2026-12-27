@@ -180,7 +180,12 @@ import {
 import {
   ALERT_LABEL,
   ALERT_PHASE,
+  EXPOSURE_TIER_LABEL,
   alertMods,
+  applyExposure,
+  exposureMods,
+  exposureTier,
+  nightWatchFor,
   alertPhaseFor,
   counterRange,
   effectiveAlert,
@@ -1364,6 +1369,7 @@ export function App() {
           : loc.intro,
         ...(altNight ? ["異色夜巡：怪事怨氣同反擊大幅提升，獎勵雙倍。黑貓頸圈泛住異色光。"] : []),
         `本案規則「${loc.ruleName}」：${loc.ruleDesc}`,
+        "燈火噪音：一更起更，提燈入場（暴露 20）。開燈調查／攻擊照得清但暴露每回合升；熄燈安撫穩、反擊輕但調查難。攻擊最嘈、安撫最靜、屏息潛行降暴露；三更後夜深聲傳得遠，噪音 ×1.5 計。暴露衝入「眾目」會引街坊圍觀增援，成場守住「隱蔽」結案有獎勵。燈火掣喺暴露條隔籬，隨時開熄唔耗行動條。",
         "半即時 ATB：黑貓同怨靈行動條即時增長，黑貓滿條即定格揀招；蓄力期間左半拖曳走位、右半拖曳轉鏡頭，怨靈蓄力預警嗰陣走入竹棚／電車站掩體或者拉遠，定格用右下圓掣攻擊／閃避／技能或者下面招式打斷佢條。",
         ...(prevEnding === "truth" && !revisit
           ? ["上一宗真相結局檔案互通，入場真相 +6。"]
@@ -1458,6 +1464,9 @@ export function App() {
       activesUsed: [],
       stealthCooldown: 0,
       stealthBonus: false,
+      exposure: quick ? 10 : 20,
+      lampOn: true,
+      exposurePeak: quick ? 10 : 20,
     });
   }
 
@@ -1579,6 +1588,13 @@ export function App() {
         xpGain = Math.round(xpGain * (1 + b.alertPeak * 0.1));
         coinGain = Math.round(coinGain * (1 + b.alertPeak * 0.1));
       }
+      // 燈火噪音跨場結算：成場守住隱蔽（暴露峰值 <30）獎勵 +10%；
+      // 眾目之下結案唔罰獎勵，改稀有掉落加成（高風險高回報）
+      const stealthClear = b.exposurePeak < 30;
+      if (stealthClear) {
+        xpGain = Math.round(xpGain * 1.1);
+        coinGain = Math.round(coinGain * 1.1);
+      }
       if (game.classId === "reporter") {
         // 記者職業特性：檔案獎勵加成，結案經驗同夜巡幣 +15%（同技能加成疊加）
         xpGain = Math.round(xpGain * 1.15);
@@ -1605,7 +1621,8 @@ export function App() {
         (perfectDeduction ? 6 : 0) +
         (b.altNight ? 8 : 0) +
         (b.loc.boss ? 6 : 0) +
-        b.alertPeak * 3;
+        b.alertPeak * 3 +
+        (b.exposurePeak >= 85 ? 4 : 0); // 眾目之下結案，稀有掉落加成
       const dropChance = caseDropChance(stats?.luck ?? 5, {
         revisit: b.revisit,
         altNight: b.altNight,
@@ -1668,6 +1685,7 @@ export function App() {
         (innerTruth ? "裏真相達成！" : perfectDeduction ? "推理全對，獎勵 +25%！" : "") +
         (b.altNight ? "異色夜巡獎勵雙倍！" : "") +
         (b.alertPeak > 0 ? `天光警戒 Lv.${b.alertPeak} 之下完成，獎勵 +${b.alertPeak * 10}%！` : "") +
+        (stealthClear ? "隱蔽結案：成場暴露守喺 30 以下，獎勵 +10%！" : b.exposurePeak >= 85 ? "眾目之下結案：稀有掉落加成已計。" : "") +
         (game.classId === "reporter" ? "記者檔案獎勵 +15%！" : "") +
         (sliceClearBonus
           ? (() => {
@@ -1990,6 +2008,10 @@ export function App() {
         dmg += 6;
         notes.push("炸毛預警撲擊打斷！黑貓毛都豎起，成隻撲過去打斷蓄力，額外 −6");
       }
+      if (b.lampOn) {
+        dmg += exposureMods(b.exposure, true).attack;
+        notes.push("燈火照住弱點，額外 −3（但攻擊最嘈，暴露升得快）");
+      }
       b.log.push(`${notes.join("；")}。怨氣 −${dmg}。`);
       b.resentment = Math.max(0, b.resentment - dmg);
       b.truth = clamp100(b.truth + 3 + (game.skills.includes("r9") ? 3 : 0));
@@ -1997,7 +2019,7 @@ export function App() {
       b.focus -= 1;
       const stealthObs = b.stealthBonus;
       b.stealthBonus = false;
-      const chance = investigateChance(game, stats);
+      const chance = investigateChance(game, stats, b);
       if (Math.random() * 100 < chance) {
         b.investigateFails = 0;
         let gain =
@@ -2011,6 +2033,7 @@ export function App() {
           (game.classId === "medium" ? 3 : 0) + // 通靈師職業特性：調查真相額外 +3
           (hasTalent(game, "t-truth-instinct") ? 8 : 0) + // Keystone 真相直覺
           mods.investigate + // 警戒階段加成（搜查／封鎖／降溫餘波）
+          exposureMods(b.exposure, b.lampOn).investigateTruth + // 燈下睇得清
           (tramTurn ? 4 : 0) +
           (stealthObs ? 8 : 0); // 屏息潛行後觀察：怪事唔知你喺度，睇得最清
         if (weakActive && loc.weakness === "object") {
@@ -2083,6 +2106,10 @@ export function App() {
           b.log.push("電車時間表分支：掩體下安撫，專注 +1。");
         }
         enterAlertCooldown(b, "安撫成功", 2);
+        if (b.exposure > 0) {
+          b.exposure = Math.max(0, b.exposure - 8);
+          b.log.push(`安撫聲浪平復落嚟，燈火噪音暴露 −8（而家 ${b.exposure}）。`);
+        }
         if (!b.secretEchoed) {
           b.secretEchoed = true;
           b.truth = clamp100(b.truth + 6);
@@ -2323,6 +2350,9 @@ export function App() {
       return;
     }
 
+    // 燈火噪音結算：呢招嘅噪音 + 燈火 tick 推暴露（結案招唔計，唔會臨門引增援）
+    applyExposure(b, kind, inCover);
+
     // 打斷蓄力統一判定：唔理各招入面點寫，最後以 interruptsBurst 為準
     interrupted = interruptsBurst(kind, sootheOk);
     if (intent === "burst") {
@@ -2401,6 +2431,22 @@ export function App() {
     }
     setBattle(b);
     setTimeout(() => setLock(false), 350);
+  }
+
+  // 燈火開關：隨時開熄、唔耗行動條，係暴露管理嘅主要決策掣
+  function toggleLamp() {
+    if (!battle || battle.over || battle.pendingDeduction || battle.pendingNightRule) return;
+    const lampOn = !battle.lampOn;
+    setBattle({
+      ...battle,
+      lampOn,
+      log: [
+        ...battle.log,
+        lampOn
+          ? "黑貓撳著燈火：燈下調查 +8%、真相額外 +4、攻擊 +3，但暴露每回合 +6，怪事越嚟越鎖定你。"
+          : "黑貓熄咗燈火，融入夜色：安撫 +8%、反擊 −1、暴露每回合 −6，但調查 −8%（摸黑查線索難啲）。",
+      ],
+    });
   }
 
   function useHint() {
@@ -6279,6 +6325,7 @@ export function App() {
           onDeduction={answerDeduction}
           onNightRule={answerNightRule}
           onHint={useHint}
+          onToggleLamp={toggleLamp}
           onToggleSound={toggleSound}
           onEquipAction={equipAction}
           onClose={() => { setBattle(null); setDialog(null); setTab("world"); }}
@@ -6713,6 +6760,7 @@ function BattleView({
   onDeduction,
   onNightRule,
   onHint,
+  onToggleLamp,
   onToggleSound,
   onEquipAction,
   onClose,
@@ -6727,6 +6775,7 @@ function BattleView({
   onDeduction: (choiceIdx: number) => void;
   onNightRule: (choiceIdx: number) => void;
   onHint: () => void;
+  onToggleLamp: () => void;
   onToggleSound: () => void;
   onEquipAction: (
     kind: "identify" | "equip" | "lock" | "dismantle" | "dismantle-unidentified" | "clear-common" | "clear-all",
@@ -6871,7 +6920,10 @@ function BattleView({
     };
   }, []);
   const soothePct = sootheChance(game, stats, battle, zone);
-  const investigatePct = investigateChance(game, stats);
+  const investigatePct = investigateChance(game, stats, battle);
+  const expTier = exposureTier(battle.exposure);
+  const expMods = exposureMods(battle.exposure, battle.lampOn);
+  const watch = nightWatchFor(battle.turn);
   // 預計反擊傷害：同結算共用 counterRange，按目前站位即時計，企邊度痛幾多一目了然
   const forecast = counterRange(game, battle, zone, battle.lastKind ?? "attack");
   const forecastText =
@@ -6890,8 +6942,10 @@ function BattleView({
         ? "① 蓄力期間走中距離，滿條定格撳「調查」"
         : game.battles < 3 && intent === "burst"
           ? "▲ 蓄力預警 — 走入掩體／拉遠，或者等定格用攻擊／安撫打斷佢條"
-          : game.battles < 3 && battle.focus <= 0
-            ? "專注冇晒 — 攻擊可以回復專注"
+          : game.battles < 5 && battle.exposure >= 60
+            ? "暴露太高 — 熄燈再屏息潛行，或者安撫降返落嚟"
+            : game.battles < 3 && battle.focus <= 0
+              ? "專注冇晒 — 攻擊可以回復專注"
             : battle.firstCase && battle.truth >= 24 && battle.deductionsDone === 0
               ? "真相差唔多，推理嚟緊 — 記住街坊講法"
               : null;
@@ -7387,6 +7441,38 @@ function BattleView({
               ))}
           </p>
         </div>
+        {!battle.over && (
+          <div className="flex items-center gap-2" aria-label={`燈火噪音暴露 ${battle.exposure}，${EXPOSURE_TIER_LABEL[expTier]}級，${watch.label}，燈火${battle.lampOn ? "開" : "熄"}`}>
+            <p className="shrink-0 text-[11px] font-black tracking-wide">
+              {watch.label} · 暴露
+            </p>
+            <div className="relative h-3 flex-1 overflow-hidden rounded-full bg-white/10" role="progressbar" aria-label="燈火噪音暴露值" aria-valuenow={battle.exposure} aria-valuemax={100}>
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{
+                  width: `${battle.exposure}%`,
+                  background: expTier >= 3 ? "linear-gradient(90deg,#ff2244,#f2506e)" : expTier === 2 ? "linear-gradient(90deg,#ff9f2e,#ff5577)" : expTier === 1 ? "linear-gradient(90deg,#ffd23c,#ff9f2e)" : "linear-gradient(90deg,#3ec98f,#2ec4d8)",
+                }}
+              />
+              {[30, 60, 85].map((t) => (
+                <span key={t} aria-hidden className="absolute inset-y-0 w-px bg-white/60" style={{ left: `${t}%` }} />
+              ))}
+            </div>
+            <p className={`shrink-0 text-[11px] font-black tabular-nums ${expTier >= 2 ? "text-[#ffc2cd]" : "text-white/85"}`}>
+              {EXPOSURE_TIER_LABEL[expTier]} {battle.exposure}
+              {expMods.counter !== 0 ? ` · 反擊${expMods.counter > 0 ? "+" : ""}${expMods.counter}` : ""}
+            </p>
+            <button
+              type="button"
+              onClick={onToggleLamp}
+              disabled={battle.pendingDeduction || battle.pendingNightRule}
+              aria-label={battle.lampOn ? "熄燈潛行：安撫加八、反擊減一、暴露每回合減六，但調查減八" : "開燈照路：調查加八、攻擊加三，但暴露每回合加六"}
+              className="btn-ghost min-h-8 shrink-0 rounded-full px-2.5 text-[11px] disabled:opacity-40"
+            >
+              {battle.lampOn ? "🏮 開燈中 · 熄燈" : "🌑 熄燈中 · 開燈"}
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="mx-auto w-full max-w-xl shrink-0 overflow-y-auto px-3">
