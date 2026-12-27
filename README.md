@@ -1,6 +1,6 @@
 # 夜巡香港 Cat Patrol: Hong Kong Ghost RPG
 
-v0.9.9 complete source code export for external AI review and optimization.
+v0.9.10 complete source code export for external AI review and optimization.
 
 ## Current state
 - Mainline B 「失物與回聲」 chapter 1 + chapter 2 「未寫名嘅失物」
@@ -15,7 +15,7 @@ v0.9.9 complete source code export for external AI review and optimization.
 - `client/src/game/growth.ts` — skills/equipment/talents
 - `client/src/game/content.ts` / `quests.ts` — content data
 - `client/src/game/World3D.tsx` / `Battle3D.tsx` — 3D world / battle
-- `client/src/game/changelog.ts` — GAME_VERSION v0.9.9 + changelog
+- `client/src/game/changelog.ts` — GAME_VERSION v0.9.10 + changelog
 - `scripts/verify-baseline.ts` — baseline harness
 - `server/src/` + `drizzle/` — save actions/schema
 

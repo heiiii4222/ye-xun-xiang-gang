@@ -1,6 +1,6 @@
 // ============================================================
 // 夜巡香港 — 基線驗收 harness（A2 夾位／A1 平台鏡頭／α 拾取／
-// 標題安全區）
+// 標題安全區／主線 B／成長系統／v0.9.10 穩定收口）
 // ============================================================
 // 用法：bun scripts/verify-baseline.ts（或 bun run verify:baseline）
 // 全部通過 exit 0，任何一項失敗 exit 1 並逐項列明。
@@ -55,6 +55,36 @@ import {
   mainlineBProgress,
   normalizeMainlineBFacts,
 } from "../client/src/game/mainlineB";
+import { newGame, tryOpenSaveTextDetailed } from "../client/src/game/save";
+import {
+  checksumSaveText,
+  clearLocalSaveSlots,
+  createSaveOperationChain,
+  decodeExportCode,
+  deleteServerSaveWithRetry,
+  encodeExportCode,
+  isLocalSaveNewer,
+  LEGACY_SAVE_KEY,
+  readLegacyLocalSave,
+  readLocalSlots,
+  saveRetryDelayMs,
+  selectLocalSave,
+  serializeSaveCore,
+  serializeSaveState,
+  SLOT_PREFIX,
+  writeLocalSlot,
+  type SaveStorage,
+  type ServerSaveTransport,
+} from "../client/src/game/saveGateway";
+import {
+  BAG_CAPACITY,
+  DEDUCTION_THRESHOLDS,
+  DISMANTLE_BASE,
+  DISMANTLE_PER_LEVEL,
+  DROP_PITY_MAX,
+  FOCUS_MAX,
+  TRAM_PERIOD,
+} from "../client/src/game/balance";
 
 let passed = 0;
 const failures: string[] = [];
@@ -431,10 +461,13 @@ function makeRng(seed: number) {
       pickInteractMarker([], origin) === null,
   );
 
-  // 碎片座標放置（由 App.tsx 源碼讀，唔 import 成個 App）：
+  // 碎片座標放置（由 streetContent.ts 源碼讀，v0.9.10 抽出）：
   // 8 頁齊、id 唯一、高處三頁真係喺貓道 x=±9.5、唔貼支線街坊
   // （≤1.5 米會搶掣）、互相唔重疊（>3 米）。
-  const appSrc = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const appSrc = readFileSync(
+    new URL("../client/src/game/streetContent.ts", import.meta.url),
+    "utf8",
+  );
   const noteBlock = appSrc.slice(
     appSrc.indexOf("const NOTE_FRAGMENTS"),
     appSrc.indexOf("] as const;", appSrc.indexOf("const NOTE_FRAGMENTS")),
@@ -641,15 +674,19 @@ function makeRng(seed: number) {
     new URL("../client/src/game/changelog.ts", import.meta.url),
     "utf8",
   );
+  const saveSrc = readFileSync(
+    new URL("../client/src/game/save.ts", import.meta.url),
+    "utf8",
+  );
   check(
     G,
-    "App 接駁齊（存檔欄位／標記／對話／任務卡）",
-    appSrc.includes("mainlineB: string[]") &&
+    "接駁齊（存檔欄位喺 save.ts／標記／對話／任務卡喺 App）",
+    saveSrc.includes("mainlineB: string[]") &&
       appSrc.includes("mainlineb:board") &&
       appSrc.includes("chooseMainlineB") &&
       appSrc.includes("追蹤主線 B"),
   );
-  check(G, "更新日誌版本已更新", changelogSrc.includes('GAME_VERSION = "v0.9.9"'));
+  check(G, "更新日誌版本已更新", changelogSrc.includes('GAME_VERSION = "v0.9.10"'));
 
   // ---- 第二章「未寫名嘅失物」----
   const ch1Done = ["mb1-accepted", "mb1-lost-key", "mb1-echo-voice", "mb1-returned"];
@@ -799,16 +836,280 @@ function makeRng(seed: number) {
   check(G, "未解鎖天賦裝唔到", toggleEquippedTalent([], [], "t-clue-nose") === null);
   // 接駁檢查（源碼）：存檔欄位、結算接線、分頁齊
   const appSrc = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const saveSrc = readFileSync(
+    new URL("../client/src/game/save.ts", import.meta.url),
+    "utf8",
+  );
   check(
     G,
-    "App 接駁齊（四槽／配裝／天賦欄位＋結算＋分頁）",
-    appSrc.includes("equippedSlots: EquippedSlots") &&
-      appSrc.includes("activeSlots") &&
-      appSrc.includes("equippedTalents") &&
+    "接駁齊（四槽／配裝／天賦欄位喺 save.ts＋結算＋分頁喺 App）",
+    saveSrc.includes("equippedSlots: EquippedSlots") &&
+      saveSrc.includes("activeSlots") &&
+      saveSrc.includes("equippedTalents") &&
       appSrc.includes('hasTalent(game, "t-truth-instinct")') &&
       appSrc.includes("成長清單") &&
       appSrc.includes("裝備四槽"),
   );
+}
+
+// ============================================================
+// 穩定收口 v0.9.10：存檔單一出口／數值集中／主線凍結
+// ============================================================
+{
+  const G = "穩定收口";
+
+  // 新角色預設凍結：收口唔准靜靜雞改開局數值
+  const fresh = newGame("夜巡黑貓", "patrol");
+  check(
+    G,
+    "新角色預設不變（v2／Lv1／20 幣／1 技能點／主線 B 空）",
+    fresh.version === 2 && fresh.level === 1 && fresh.coins === 20 &&
+      fresh.skillPoints === 1 && fresh.mainlineB.length === 0 &&
+      fresh.equipped === null && fresh.activeSlots.length === 2,
+  );
+
+  // 存檔來回：序列化 → 試開，零修復、欄位原封不動
+  const text = serializeSaveState(fresh);
+  const opened = tryOpenSaveTextDetailed(text);
+  check(
+    G,
+    "存檔序列化來回零修復",
+    opened.ok && opened.repairs.length === 0 && opened.game.name === "夜巡黑貓",
+  );
+  // 核心指紋唔計位置：行路唔打 server 嘅前提
+  const moved = { ...fresh, pos: { x: 5, z: -9 } };
+  check(
+    G,
+    "核心指紋忽略位置、全檔指紋唔忽略",
+    serializeSaveCore(fresh) === serializeSaveCore(moved) &&
+      serializeSaveState(fresh) !== serializeSaveState(moved),
+  );
+
+  // 未來版／損毀／無職業：分清拒絕，唔當壞檔覆寫
+  const future = tryOpenSaveTextDetailed(
+    serializeSaveState({ ...fresh, version: 99 }),
+  );
+  check(G, "未來版存檔拒絕開啟", !future.ok && future.code === "future-version");
+  const corrupt = tryOpenSaveTextDetailed("{唔係JSON");
+  check(G, "損毀存檔拒絕開啟", !corrupt.ok && corrupt.code === "corrupt");
+  const noClass = tryOpenSaveTextDetailed(
+    serializeSaveState({ ...fresh, classId: "ghost" }),
+  );
+  check(G, "無有效職業存檔拒絕開啟", !noClass.ok && noClass.code === "corrupt");
+
+  // 壞 id 修復 + 報告：未知技能清走、未擁有裝備卸下
+  const repaired = tryOpenSaveTextDetailed(
+    serializeSaveState({
+      ...fresh,
+      skills: ["p1", "唔存在嘅技能"],
+      equipment: [],
+      equipped: "torch",
+    }),
+  );
+  check(
+    G,
+    "未知 id 清走並報告",
+    repaired.ok && repaired.repairs.length >= 2 &&
+      !repaired.game.skills.includes("唔存在嘅技能") &&
+      repaired.game.equipped === null,
+    repaired.ok ? repaired.repairs.join("；") : "試開失敗",
+  );
+  // 舊存檔單件 equipped 自動入自己個槽（四槽遷移唔回歸）
+  const legacyEquip = tryOpenSaveTextDetailed(
+    serializeSaveState({
+      ...fresh,
+      equipment: ["compass"],
+      equipped: "compass",
+      equippedSlots: undefined,
+    }),
+  );
+  check(
+    G,
+    "舊單件裝備自動入護符槽",
+    legacyEquip.ok && legacyEquip.game.equippedSlots.charm === "compass" &&
+      legacyEquip.game.equipped === "compass",
+  );
+
+  // 匯出碼：新編碼來回 + 舊格式（UTF-8 base64）照樣解到
+  const code = encodeExportCode(text, 2);
+  check(G, "匯出碼前綴格式不變", code.startsWith("YXHK2."));
+  check(G, "匯出碼來回還原原文", decodeExportCode(code) === text);
+  const oldCode = `YXHK1.${Buffer.from(text, "utf8").toString("base64")}`;
+  check(G, "舊 YXHK1 碼照樣解到", decodeExportCode(oldCode) === text);
+  check(
+    G,
+    "新碼同舊編碼逐 byte 相同",
+    code.slice("YXHK2.".length) ===
+      Buffer.from(text, "utf8").toString("base64"),
+  );
+
+  // 本機三槽：寫入校驗、最新槽損毀跳返前一槽、清除
+  const store = new Map<string, string>();
+  const fakeStorage: SaveStorage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => void store.set(k, v),
+    removeItem: (k) => void store.delete(k),
+  };
+  const textB = serializeSaveState({ ...fresh, coins: 77 });
+  check(G, "寫槽即時校驗通過", writeLocalSlot(fakeStorage, 0, 1, text, 1000));
+  check(G, "寫第二槽校驗通過", writeLocalSlot(fakeStorage, 1, 2, textB, 2000));
+  // 人手寫壞最新槽（序號 3、校驗碼唔啱）
+  fakeStorage.setItem(
+    SLOT_PREFIX + 2,
+    JSON.stringify({ savedAt: 3000, seq: 3, checksum: "deadbeef", state: textB }),
+  );
+  const slots = readLocalSlots(fakeStorage, tryOpenSaveTextDetailed);
+  const selection = selectLocalSave(slots);
+  check(
+    G,
+    "最新槽損毀自動讀返前一槽",
+    selection.fellBack && selection.newestValid?.seq === 2 &&
+      selection.newestValid?.game?.coins === 77 &&
+      selection.corruptSlot?.slot === 2,
+  );
+  check(
+    G,
+    "校驗碼函數穩定",
+    checksumSaveText(text) === checksumSaveText(text) &&
+      checksumSaveText(text) !== checksumSaveText(textB),
+  );
+  // 舊單槽備份：讀到／壞咗回 null
+  fakeStorage.setItem(LEGACY_SAVE_KEY, JSON.stringify({ savedAt: 500, state: text }));
+  const legacy = readLegacyLocalSave(fakeStorage, tryOpenSaveTextDetailed);
+  check(G, "舊單槽備份讀得到", legacy?.opened.game.name === "夜巡黑貓" && legacy.savedAt === 500);
+  fakeStorage.setItem(LEGACY_SAVE_KEY, "{壞咗");
+  check(
+    G,
+    "舊單槽壞咗回 null 唔 throw",
+    readLegacyLocalSave(fakeStorage, tryOpenSaveTextDetailed) === null,
+  );
+  clearLocalSaveSlots(fakeStorage);
+  check(
+    G,
+    "清本機存檔清晒三槽同舊槽",
+    readLocalSlots(fakeStorage, tryOpenSaveTextDetailed).every(
+      (x) => x.status === "empty",
+    ) && fakeStorage.getItem(LEGACY_SAVE_KEY) === null,
+  );
+
+  // 揀較新容差 + 重試退避封頂
+  check(
+    G,
+    "本機新過 server 容差 1 秒",
+    !isLocalSaveNewer(2000, 1500) && isLocalSaveNewer(2501, 1500),
+  );
+  check(
+    G,
+    "重試退避 2 秒起封頂 15 秒",
+    saveRetryDelayMs(1) === 2000 && saveRetryDelayMs(3) === 6000 &&
+      saveRetryDelayMs(99) === 15000,
+  );
+
+  // 操作串行鏈：慢 put 完成先輪到 delete，次序唔亂
+  const order: string[] = [];
+  const chain = createSaveOperationChain();
+  const slow = chain.enqueue(async () => {
+    await new Promise((r) => setTimeout(r, 20));
+    order.push("put");
+  });
+  const after = chain.enqueue(async () => {
+    order.push("delete");
+  });
+  await Promise.all([slow, after]);
+  check(G, "串行鏈保證 put 先 delete 後", order.join(",") === "put,delete");
+  // 一個操作失敗唔塞死條鏈
+  const order2: string[] = [];
+  const chain2 = createSaveOperationChain();
+  await chain2.enqueue(async () => {
+    throw new Error("模擬失敗");
+  }).catch(() => order2.push("failed"));
+  await chain2.enqueue(async () => {
+    order2.push("next");
+  });
+  check(G, "串行鏈失敗後照行下一個", order2.join(",") === "failed,next");
+
+  // 刪除重試：失敗兩次第三次成功；全失敗回 false 唔 throw
+  let deleteCalls = 0;
+  const flaky: ServerSaveTransport = {
+    fetchSave: async () => ({ state: null, updated_at: null }),
+    pushSave: async () => ({ ok: true }),
+    deleteSave: async () => {
+      deleteCalls++;
+      if (deleteCalls < 3) throw new Error("模擬網絡失敗");
+    },
+  };
+  const sleeps: number[] = [];
+  const deleted = await deleteServerSaveWithRetry(flaky, async (ms) => {
+    sleeps.push(ms);
+  });
+  check(
+    G,
+    "刪除重試第三次成功、退避 800/1600",
+    deleted && deleteCalls === 3 && sleeps.join(",") === "800,1600",
+  );
+  const alwaysFail: ServerSaveTransport = {
+    ...flaky,
+    deleteSave: async () => {
+      throw new Error("模擬網絡失敗");
+    },
+  };
+  const sleeps2: number[] = [];
+  const notDeleted = await deleteServerSaveWithRetry(alwaysFail, async (ms) => {
+    sleeps2.push(ms);
+  });
+  check(
+    G,
+    "刪除全失敗回 false、最後一次唔白等",
+    !notDeleted && sleeps2.length === 2,
+  );
+
+  // 數值凍結：收口只搬位，值一模一樣
+  check(
+    G,
+    "關鍵數值凍結（背包/保底/專注/電車/推理門檻/分解價）",
+    BAG_CAPACITY === 10 && DROP_PITY_MAX === 3 && FOCUS_MAX === 4 &&
+      TRAM_PERIOD === 5 &&
+      DEDUCTION_THRESHOLDS.join(",") === "30,55,80" &&
+      DISMANTLE_BASE.common === 15 && DISMANTLE_BASE.rare === 35 &&
+      DISMANTLE_BASE.legendary === 90 && DISMANTLE_PER_LEVEL === 10,
+  );
+  check(
+    G,
+    "數值不變式（門檻遞增未滿 100、分解價跟稀有度遞增）",
+    DEDUCTION_THRESHOLDS.every(
+      (v, i) => v < 100 && (i === 0 || v > DEDUCTION_THRESHOLDS[i - 1]!),
+    ) &&
+      DISMANTLE_BASE.common < DISMANTLE_BASE.rare &&
+      DISMANTLE_BASE.rare < DISMANTLE_BASE.legendary,
+  );
+
+  // 結構守門：App 唔准再散叫存檔 I/O、主線凍結冇第三章
+  const appSrc = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const mainlineSrc = readFileSync(
+    new URL("../client/src/game/mainlineB.ts", import.meta.url),
+    "utf8",
+  );
+  const count = (needle: string) => appSrc.split(needle).length - 1;
+  check(
+    G,
+    "App 只經 transport 掂 server action（各一次）",
+    count("api.getSave") === 1 && count("api.putSave") === 1 &&
+      count("api.deleteSave") === 1,
+  );
+  check(
+    G,
+    "App 冇直接 btoa/atob、localStorage 只傳俾 gateway",
+    !appSrc.includes("btoa(") && !appSrc.includes("atob(") &&
+      count("window.localStorage") <= 4,
+    `localStorage 出現 ${count("window.localStorage")} 次`,
+  );
+  check(
+    G,
+    "App 巨石已拆細（<9600 行）",
+    appSrc.split("\n").length < 9600,
+    `${appSrc.split("\n").length} 行`,
+  );
+  check(G, "主線凍結：冇第三章事實", !mainlineSrc.includes("mb3-"));
 }
 
 // ============================================================
@@ -817,4 +1118,4 @@ if (failures.length > 0) {
   for (const f of failures) console.error(`  ✗ ${f}`);
   process.exit(1);
 }
-console.log(`✓ 基線 harness 全部通過（${passed} 項）：A2 夾位／A1 鏡頭／α 拾取／標題安全區／主線 B／成長系統`);
+console.log(`✓ 基線 harness 全部通過（${passed} 項）：A2 夾位／A1 鏡頭／α 拾取／標題安全區／主線 B／成長系統／穩定收口`);

@@ -33,21 +33,16 @@ import {
   TALENTS,
   TALENT_EQUIP_MAX,
   TALENT_FAMILIES,
-  emptyEquippedSlots,
   equippedIds,
   growthInventory,
   growthValidationIssues,
   isEquippedId,
-  normalizeActiveSlots,
-  normalizeEquippedSlots,
-  normalizeTalents,
   talentById,
   talentPointsTotal,
   talentUnlockable,
   toggleActiveSlot,
   toggleEquipSlot,
   toggleEquippedTalent,
-  type EquippedSlots,
   type GrowthPurpose,
 } from "./game/growth";
 import {
@@ -57,16 +52,10 @@ import {
   actionResultText,
   advanceAtb,
   armCooldown,
-  clampedInt,
   CURRENT_SAVE_VERSION,
   duplicateIds,
-  inspectSaveVersion,
   missingRefs,
-  repairSubset,
   frameDeltaSeconds,
-  knownIdEnum,
-  knownIdNumbers,
-  knownIds,
   LOOP_CLEAR_STREAK,
   LOOP_DETAILS,
   loopChoiceCorrect,
@@ -92,7 +81,7 @@ import {
   unlockAmbient,
 } from "./game/ambient";
 import { Battle3D, BATTLE_PRESETS, type BattleZone } from "./game/Battle3D";
-import { CASE_POS, COLLECTIBLES, PLAYER_START, SIDE_QUESTS, STREET_EVENTS, isCoreQuest, type SideQuestDef, type StreetEventDef } from "./game/quests";
+import { CASE_POS, COLLECTIBLES, SIDE_QUESTS, STREET_EVENTS, isCoreQuest, type SideQuestDef, type StreetEventDef } from "./game/quests";
 import {
   applyMainlineBFact,
   MAINLINE_B_CH1,
@@ -102,9 +91,110 @@ import {
   mainlineBNextStepText,
   mainlineBNextTarget,
   mainlineBProgress,
-  normalizeMainlineBFacts,
   type MainlineBFact,
 } from "./game/mainlineB";
+import {
+  ANOMALIES,
+  NOTE_FRAGMENTS,
+  PATROL_ANCHORS,
+  TRAM_BRANCHES,
+  TRAM_PHASE_LABEL,
+  type TramPhase,
+} from "./game/streetContent";
+import {
+  hasTalent,
+  newGame,
+  saveOpenReportText,
+  syncLegacyEquipped,
+  tryOpenSaveTextDetailed,
+  type GameState,
+  type SaveOpenDetailed,
+} from "./game/save";
+import {
+  firstCaseChoiceDef,
+  firstCaseChoiceProfile,
+  firstCaseClearReward,
+  firstCaseEvaluation,
+  firstCaseHints,
+  firstCaseMachine,
+  firstCaseNextStep,
+  firstCaseRewardText,
+  firstCaseSliceComplete,
+  firstCaseStageIndex,
+} from "./game/firstCase";
+import {
+  BAG_CAPACITY,
+  DEDUCTION_THRESHOLDS,
+  DISMANTLE_BASE,
+  DISMANTLE_PER_LEVEL,
+  DROP_PITY_MAX,
+  EQUIP_FAMILY_SCALE,
+  EQUIP_FAMILY_WEIGHT,
+  FOCUS_MAX,
+  TRAM_PERIOD,
+} from "./game/balance";
+import {
+  clearLocalSaveSlots,
+  createSaveOperationChain,
+  decodeExportCode,
+  deleteServerSaveWithRetry,
+  encodeExportCode,
+  fetchServerSave,
+  isLocalSaveNewer,
+  LOCAL_BACKUP_THROTTLE_MS,
+  pushServerSave,
+  readLegacyLocalSave,
+  readLocalSlots,
+  SAVE_SLOT_COUNT,
+  SAVE_VERIFY_INTERVAL_MS,
+  saveRetryDelayMs,
+  selectLocalSave,
+  serializeSaveCore,
+  serializeSaveState,
+  SERVER_SAVE_DEBOUNCE_MS,
+  SLOT_PREFIX,
+  writeLocalSlot,
+  type ServerSaveTransport,
+  type SlotInfo,
+} from "./game/saveGateway";
+
+// 穩定收口（v0.9.10）：存檔模型／遷移喺 game/save.ts、街道內容
+// 喺 game/streetContent.ts、第一案邏輯喺 game/firstCase.ts、
+// 數值喺 game/balance.ts、存檔 I/O 單一出口喺 game/saveGateway.ts。
+// 下面 re-export 保持舊 import 路徑唔斷（外部 AI／測試照舊搵到）。
+export {
+  migrate,
+  migrateWithReport,
+  migrateWithReportDetailed,
+  tryOpenSaveText,
+  tryOpenSaveTextDetailed,
+} from "./game/save";
+export type { GameState, SaveOpenDetailed, SaveOpenResult } from "./game/save";
+export { BAG_CAPACITY } from "./game/balance";
+export type { SlotInfo } from "./game/saveGateway";
+
+/** server 存檔 transport：全 App 唯一接駁 server action 嘅地方，
+ *  之後所有讀／寫／刪都經 saveGateway，唔再散叫 api。 */
+const saveTransport: ServerSaveTransport = {
+  fetchSave: () => api.getSave({}),
+  pushSave: (text) => api.putSave({ state: text }),
+  deleteSave: () => api.deleteSave({}),
+};
+
+/** 本機三槽讀取（gateway 實作，呢度只俾儲存同試開入口）。 */
+function readSlots(): (SlotInfo & { game: GameState | null })[] {
+  return readLocalSlots(window.localStorage, tryOpenSaveTextDetailed);
+}
+
+/** 清本機存檔（gateway 實作）：匯入／刪除先叫。 */
+function clearLocalSlots() {
+  try {
+    clearLocalSaveSlots(window.localStorage);
+  } catch {
+    /* 清唔到都唔阻流程，server 存檔照行 */
+  }
+}
+
 import choihungImg from "./assets/choihung-neon.webp";
 import namkooImg from "./assets/namkoo-neon.webp";
 import tuenmunImg from "./assets/tuenmun-neon.webp";
@@ -135,868 +225,6 @@ const LOC_IMAGES: Record<string, string> = {
   cuhk: cuhkImg,
   tuenmun: tuenmunImg,
 };
-
-// ---------- 存檔（版本號 + 遷移） ----------
-interface GameState {
-  version: number;
-  name: string;
-  classId: ClassId;
-  level: number;
-  xp: number;
-  skillPoints: number;
-  coins: number;
-  skills: string[];
-  cleared: Record<string, "truth" | "hard">;
-  equipment: string[];
-  equipped: string | null;
-  daily: { date: string; done: boolean; streak: number; lastDate: string };
-  battles: number;
-  truthEndings: number;
-  questsDone: string[];
-  collected: string[];
-  equipLevels: Record<string, number>;
-  pos: { x: number; z: number };
-  anomaliesDone: string[];
-  prologueSeen: boolean;
-  streetEventsSeen: string[];
-  innerTruths: string[];
-  teaBuff: boolean;
-  altNight: boolean;
-  /** 已接支線（跨更保留，唔每日重置） */
-  acceptedQuests: string[];
-  /** 撤退後保留嘅調查進度：下更再查同一宗，入場真相加返 */
-  retainedTruth: Record<string, number>;
-  soundOn: boolean;
-  /** 連續撤退次數（連敗提示用，贏一場清零） */
-  retreatStreak: Record<string, number>;
-  /** 常駐配角記住嘅選擇：companionId -> 玩家揀過嘅選項文字 */
-  companionMemory: Record<string, string>;
-  /** 關鍵犧牲選擇（全遊戲 3 個）：choiceId -> 私心／信任，揀咗唔可以改，全程追蹤 */
-  keyChoices: Record<string, "private" | "trust">;
-  /** 永久證據：關鍵抉擇揀完即刻入檔案（choiceId 列表），唔可以刪，圖鑑同結局引用 */
-  evidence: string[];
-  /** 延遲後果已兌現嘅關鍵抉擇（choiceId 列表）：私心代價／信任回報下一宗先兌現 */
-  delayedApplied: string[];
-  /** 巡夜記憶：垂直地標錨點已到訪（竹棚／貓道高處），圖鑑逐個記錄 */
-  patrolMemories: string[];
-  /** 電車時間表分支已完成（key = 香港日期:班次階段），每日每階段一次，唔刷獎勵 */
-  tramBranches: string[];
-  /** 裝備掉落保底：連續結案冇掉落次數，夠 DROP_PITY_MAX-1 下一宗必掉 */
-  dropPity: number;
-  /** 鎖定裝備：分解／一鍵分解／清背包都唔會郁佢（傳聞遺物辨識嗰陣自動鎖） */
-  lockedEquipment: string[];
-  /** 未辨識裝備（equip id，可重複）：新掉落先入呢度，辨識免費揭曉；
-   *  同一件多過一份，辨識嗰陣多出嘅份數自動轉強化。佔背包格。 */
-  unidentified: string[];
-  /** 曾經擁有過嘅裝備：分解咗圖鑑記錄都唔會消失（收集進度唔倒退） */
-  everOwned: string[];
-  /** 第一案垂直切片進度：3 調查位、2 靈視、二選一結果，跨更保留 */
-  firstCaseSlice: {
-    spots: string[];
-    spirit: string[];
-    choice: FirstCaseChoiceId | null;
-  };
-  /** 尾班車循環（異常循環參考）：每日出到循環一次派獎，之後練習唔派 */
-  loopPatrol: { date: string; cleared: boolean; best: number; clears: number };
-  /** 線索連線板（貓偵探參考）：已連啱嘅連線 id，獎勵只派一次 */
-  deductionLinks: string[];
-  /** 夜巡筆記碎片（α 新內容）：已拾起嘅碎片 id，圖鑑可重溫，
-   *  集齊拼返完整一頁派一次獎勵。舊存檔冇呢欄，遷移補空陣列，
-   *  存檔格式維持 v2。 */
-  noteFragments: string[];
-  /** 主線 B「失物與回聲」事實記錄（v0.9.7）：只存做咗乜
-   *  （接任務／攞失物／聽回聲／交還），步驟由事實推算；
-   *  舊存檔冇呢欄，遷移補空，存檔格式維持 v2。 */
-  mainlineB: string[];
-  /** 成長大更新（v0.9.8）：裝備四槽（鈴／爪／披風／護符）。
-   *  equipped 保留做舊版相容欄，永遠同步四槽第一件；
-   *  結算一律睇 equippedSlots。舊存檔遷移自動入槽，格式維持 v2。 */
-  equippedSlots: EquippedSlots;
-  /** 技能配裝：2 個主動技槽（已學主動技先入得，戰鬥只出入槽嗰兩招） */
-  activeSlots: (string | null)[];
-  /** 天賦已解鎖（3 系×4，逐層鏈；點數由等級＋結案數推導唔另存） */
-  talents: string[];
-  /** 天賦已裝備（同時最多 3 個，Keystone 最多 1 個＝被動位） */
-  equippedTalents: string[];
-}
-
-/** 天賦生效判定：裝備咗先生效，解鎖咗唔裝唔生效（UI 寫明） */
-function hasTalent(g: Pick<GameState, "equippedTalents">, id: string): boolean {
-  return g.equippedTalents.includes(id);
-}
-/** 舊版相容欄同步：equipped = 四槽第一件（俾舊存檔讀者睇） */
-function syncLegacyEquipped(slots: EquippedSlots): string | null {
-  return equippedIds(slots)[0] ?? null;
-}
-
-// 垂直地標錨點：全部喺現有竹棚／貓道高處，唔加新地圖；企到高處先觸發巡夜記憶。
-const PATROL_ANCHORS = [
-  { id: "anchor-scaffold", x: -9.5, z: 54, y: 3.25, label: "竹棚平台錨點", hint: "出生點西邊▲竹棚平台上面",
-    memory: "企上竹棚平台，成條街嘅招牌次序一覽無遺：邊塊先熄、邊塊後熄，黑貓全部記低。巡夜唔止行地面，仲要識睇高處。" },
-  { id: "anchor-catwest", x: -9.5, z: 34, y: 2.6, label: "西貓道錨點", hint: "西邊貓道中段（簷篷木板路）",
-    memory: "西貓道上面望落去，彩虹站入口嘅人流同腳步聲方向分得清清楚楚。黑貓喺簷篷邊留低一個爪印。" },
-  { id: "anchor-bridge", x: 9.5, z: 18, y: 2.6, label: "天橋貓道錨點", hint: "東邊貓道北端，望住夜巡天橋招牌",
-    memory: "企喺貓道望天橋，橋底光帶同電車路軌成一條線。黑貓記低：迷路嗰陣，抬頭搵天橋招牌就搵得返方向。" },
-  { id: "anchor-cateast", x: 9.5, z: 2, y: 2.6, label: "東貓道錨點", hint: "東邊貓道南段，近南固臺街口",
-    memory: "東貓道南段聽到山邊舊宅盞燈嘅電流聲。黑貓豎起耳仔，將呢個高度嘅風聲記入巡夜記憶。" },
-  { id: "anchor-catsouth", x: 9.5, z: -30, y: 2.6, label: "南貓道錨點", hint: "南邊貓道中段，望住城寨記憶巷口",
-    memory: "南貓道上面，記憶巷嘅市集聲好似近咗。黑貓望住巷口盞燈，記低邊個檔口先收、邊個後收。" },
-] as const;
-
-// 電車時間表分支：46 秒一班（同街道幽靈電車同步），邊個階段去站牌，分支就唔同。
-type TramPhase = "arriving" | "passing" | "departing" | "waiting";
-const TRAM_PHASE_LABEL: Record<TramPhase, string> = {
-  arriving: "駛入中", passing: "經過中", departing: "離站入霧", waiting: "等下一班",
-};
-const TRAM_BRANCHES: Record<TramPhase, { desc: string; choices: { label: string; outcome: string; xp: number; coins: number }[] }> = {
-  arriving: {
-    desc: "遠處傳嚟叮叮聲，冷青車身駛入街道。時間表寫住：呢班車經過嗰陣，車身會做流動掩體。",
-    choices: [
-      { label: "借電車掩體，跟車行一段查街角", outcome: "你貼住冷青車身行，怪事嘅視線俾車身擋住，街角嘅痕跡睇得一清二楚。掩體唔止戰鬥有用，行街都用得着。", xp: 18, coins: 0 },
-      { label: "企定站牌，記低呢班車嘅時間", outcome: "你記低到站時間同車尾取消站名。香港夜晚嘅規律，電車時間表係其中一頁。", xp: 12, coins: 10 },
-    ],
-  },
-  passing: {
-    desc: "幽靈電車正喺身邊經過，冷青車窗入面坐滿望住前面嘅影。呢個時刻，夜間規律計時凍結。",
-    choices: [
-      { label: "借掩體過街，順便睇清車窗入面", outcome: "車身擋住成條街嘅目光，你安全過街，仲睇到車窗入面嘅影輕輕點頭。呢班車，載緊返唔到屋企嘅人。", xp: 20, coins: 0 },
-      { label: "喺站牌下面搖鈴送行", outcome: "鈴聲入面，叮叮聲慢慢遠去，好似終於到站。街坊話，嗰晚之後路軌靜咗好多。", xp: 14, coins: 14 },
-    ],
-  },
-  departing: {
-    desc: "電車離站入霧，尾燈越嚟越細。車尾掛住一塊牌，寫住一個取消咗嘅站名。",
-    choices: [
-      { label: "跳上貓道，追住尾燈睇清楚站名", outcome: "霧散之前你睇清站名，同檔案入面一宗舊案對得上。追車唔係為咗上車，係為咗記低佢去邊。", xp: 24, coins: 0 },
-      { label: "唔追，記低離站時間同方向", outcome: "你企定記低晒。檔案入面，電車時間表又完整咗一格，之後查案用得着。", xp: 16, coins: 8 },
-    ],
-  },
-  waiting: {
-    desc: "路軌靜晒，下一班車未到。站牌時間表寫住班次，強叔話夜車停低唔係壞咗，係等人。",
-    choices: [
-      { label: "睇時間表，計下下一班幾時到", outcome: "你計好班次：46 秒一班，經過嗰陣有掩體。之後入案，你會記得邊回合電車到。", xp: 12, coins: 0 },
-      { label: "陪站牌等車，聽街坊講尾班車", outcome: "等車嘅街坊講起尾班車傳聞，你記低咗，仲收到一封夜巡幣利是。等人嘅時間，唔係浪費。", xp: 18, coins: 8 },
-    ],
-  },
-};
-
-// 街頭異變互動點：自由行唔空洞，查一次有 lore + 小獎勵
-const ANOMALIES = [
-  {
-    id: "anom-sign", x: -8.6, z: 30, label: "異變：閃爍霓虹招牌",
-    title: "異變 — 閃爍霓虹招牌",
-    body: "飲品機上面塊招牌閃到好似打摩斯密碼。你數住節奏：三短、三長、三短——唔係求救，係隔籬舖雪櫃壓縮機嘅電流聲。招牌即刻唔閃喇，好似俾你睇穿咗唔好意思。",
-    xp: 16, coins: 10,
-  },
-  {
-    id: "anom-paper", x: 8.6, z: -14, label: "異變：紙紮店櫥窗",
-    title: "異變 — 紙紮店櫥窗",
-    body: "紙紮店櫥窗入面，紙紮手機、紙紮跑車排到整整齊齊。最入面有一部紙紮霓虹招牌，寫住「夜巡」兩個字——你唔記得自己訂過。店主瞓咗，聽朝先問。符紙喺櫥窗邊輕輕郁，好似同你打招呼。",
-    xp: 18, coins: 8,
-  },
-  {
-    id: "anom-news", x: -8.6, z: -34, label: "異變：無人報紙檔",
-    title: "異變 — 無人報紙檔",
-    body: "報紙檔冇人，頭版日期係聽日。你拎起一份，頭版標題寫住你個名同「今晚夜巡順利」。你放低報紙，眨一眨眼，日期變返今日。可能係印刷錯誤，可能唔係。",
-    xp: 20, coins: 12,
-  },
-  {
-    id: "anom-lift", x: 8.6, z: 44, label: "異變：自己開閂嘅升降機",
-    title: "異變 — 自己開閂嘅升降機",
-    body: "大廈升降機門自己開咗，入面冇人，樓層燈停喺一個唔存在嘅樓層。黑貓望住入面，鈴鐺輕響——門慢慢閂返，好似俾你睇穿咗。",
-    xp: 24, coins: 14,
-  },
-  {
-    id: "anom-well", x: -8.6, z: -58, label: "異變：封咗嘅古井",
-    title: "異變 — 封咗嘅古井",
-    body: "後巷盡頭有一口封咗嘅古井，井蓋上面放住一碗清水，水面映住嘅月亮，比天上面嗰個圓。你飲咗一啖——係普通嘅水，但好甜。",
-    xp: 28, coins: 16,
-  },
-  {
-    id: "anom-phone", x: 8.6, z: 58, label: "異變：響緊嘅公用電話",
-    title: "異變 — 響緊嘅公用電話",
-    body: "公用電話響個不停，你跳上去用爪㩒住聽筒。入面傳嚟海浪聲，同埋一句好遠嘅「返嚟食飯喇」。你輕輕應咗一句，電話就停咗。",
-    xp: 26, coins: 18,
-  },
-] as const;
-
-// 夜巡筆記碎片（α）：前任夜巡黑貓留低嘅筆記散落街道同貓道，
-// 第一案結案後開放。拾起即讀一頁、入圖鑑可重溫；集齊 8 頁拼返
-// 完整筆記，派一次獎勵。內容伏筆主線「失物與回聲」：失物會留
-// 低回聲，等主人返嚟拎。
-const NOTE_FRAGMENTS = [
-  {
-    id: "note-1", x: -5.5, z: 58, title: "第一頁 · 唔好應",
-    hint: "街道北端街口，近公用電話對面行人路",
-    body: "「夜巡第一規矩：聽到有人嗌你個名，唔好即刻應。失物會學主人把聲，喺街口等你回頭。等三秒，聲散咗，先好行。」字跡好舊，紙邊有爪痕。",
-  },
-  {
-    // α 修復：舊座標 z=44 唔喺任何貓道上面，提示話高處但標記
-    // 喺地面，搵極都搵唔到。搬去東邊貓道（z 20..0）北段真位置。
-    id: "note-2", x: 9.5, z: 14, title: "第二頁 · 失物有回聲",
-    hint: "東邊貓道北段（簷篷木板路高處，爬斜坡上去）",
-    body: "「唔見咗嘅嘢唔會即刻消失。鎖匙、雨傘、車票，跌喺邊度，嗰度就留低回聲，夜晚重播主人搵佢嗰句說話。聽到重播，唔好驚，記低位置。」",
-  },
-  {
-    id: "note-3", x: -6, z: 22, title: "第三頁 · 等緊一個人",
-    hint: "深夜茶餐廳對面嘅行人路邊",
-    body: "「每件失物都等緊一個人返嚟拎。等得耐，回聲會變成怪事；有人記得佢等緊邊個，怪事就安息。夜巡嘅工作，係幫失物記住。」",
-  },
-  {
-    // α 修復：舊座標 x=5.5 貼住泊車碰撞盒邊，企埋去俾車推開，
-    // 拾起掣時出時唔出。移東少少去行人路邊，離開車身範圍。
-    id: "note-4", x: 6.2, z: 6, title: "第四頁 · 數腳步聲",
-    hint: "街道中段，電車路軌東邊行人路",
-    body: "「巡街嗰陣數腳步聲：自己四隻腳，街坊兩隻腳。如果數到多咗一對，唔好停，行去有燈嘅地方。嗰對腳步，係一件失物跟緊你，想你帶佢返屋企。」",
-  },
-  {
-    // α 修復：舊座標 z=-14 唔喺西邊貓道（z 44..24）範圍，
-    // 搬去貓道南段真位置，避開錨點／碎片 z=34 唔重疊。
-    id: "note-5", x: -9.5, z: 28, title: "第五頁 · 高處聽得清",
-    hint: "西邊貓道南段（簷篷木板路高處，爬斜坡上去）",
-    body: "「地面聽到嘅回聲好亂，貓道上面聽得清邊件失物喺邊度喊。搵唔到嘅時候，爬高啲。成條街嘅失物，喺高處一覽無遺。」",
-  },
-  {
-    id: "note-6", x: 6, z: -24, title: "第六頁 · 唔好追尾燈",
-    hint: "城寨記憶巷口以南嘅行人路",
-    body: "「尾班車尾燈上面掛住嘅，唔係站名，係一件失物嘅名字。唔好追，追到都拎唔返。記低個名，聽晚去站牌等，佢會自己落車。」",
-  },
-  {
-    id: "note-7", x: -5.5, z: -44, title: "第七頁 · 留低爪印",
-    hint: "街道南段，古井後巷入口附近",
-    body: "「查完一宗案，喺原地留低爪印。唔係威風，係俾下一隻夜巡貓知：呢度有人嚟過，呢件失物有人記得。爪印係夜巡嘅簽名。」",
-  },
-  {
-    // α 修復：舊座標 z=-58 唔喺南邊貓道（z -20..-40）範圍，
-    // 搬去貓道尾段真位置，避開支線街坊 z=-38 唔搶掣。
-    id: "note-8", x: 9.5, z: -35, title: "第八頁 · 俾下一隻貓",
-    hint: "南邊貓道尾段（簷篷木板路高處，爬斜坡上去）",
-    body: "「如果你讀到呢頁，即係我已經唔喺度。唔使搵我，幫我記住呢條街每一件失物等緊邊個。有人記得，就有人等——咁就夠。」最後一行，係一隻好細嘅爪印。",
-  },
-] as const;
-
-function newGame(name: string, classId: ClassId): GameState {
-  return {
-    version: CURRENT_SAVE_VERSION,
-    name,
-    classId,
-    level: 1,
-    xp: 0,
-    skillPoints: 1,
-    coins: 20,
-    skills: [],
-    cleared: {},
-    equipment: [],
-    equipped: null,
-    daily: { date: "", done: false, streak: 0, lastDate: "" },
-    battles: 0,
-    truthEndings: 0,
-    questsDone: [],
-    collected: [],
-    equipLevels: {},
-    pos: { ...PLAYER_START },
-    anomaliesDone: [],
-    prologueSeen: false,
-    streetEventsSeen: [],
-    innerTruths: [],
-    teaBuff: false,
-    altNight: false,
-    acceptedQuests: [],
-    retainedTruth: {},
-    soundOn: true,
-    retreatStreak: {},
-    companionMemory: {},
-    keyChoices: {},
-    evidence: [],
-    delayedApplied: [],
-    patrolMemories: [],
-    tramBranches: [],
-    dropPity: 0,
-    lockedEquipment: [],
-    unidentified: [],
-    everOwned: [],
-    firstCaseSlice: { spots: [], spirit: [], choice: null },
-    loopPatrol: { date: "", cleared: false, best: 0, clears: 0 },
-    deductionLinks: [],
-    noteFragments: [],
-    mainlineB: [],
-    equippedSlots: emptyEquippedSlots(),
-    activeSlots: [null, null],
-    talents: [],
-    equippedTalents: [],
-  };
-}
-
-// ---------- 存檔試開 + ID 一致性載入檢查 ----------
-// 三種存檔（server 存檔／本機三槽備份／匯出碼）全部經同一個入口試開：
-// tryOpenSaveText 解析 JSON → migrateWithReport 逐欄重建 + 跨欄位 ID
-// 一致性修復，回傳修復報告。邊種存檔壞、修咗乜，唔使估，報告寫明。
-interface SaveOpenResult {
-  game: GameState;
-  /** 載入時自動修復嘅 ID 唔一致（正常存檔係空陣列） */
-  repairs: string[];
-  /** 原存檔版本（0 = 最早期冇版本欄）同遷移路徑，UI 逐行報告 */
-  fromVersion: number;
-  toVersion: number;
-  migrations: string[];
-}
-
-/** 試開詳細結果：成功帶遷移報告；失敗分清未來版／版本唔啱／
- *  損毀，UI 講明原因，唔會當壞檔咁用舊進度覆寫未來版存檔。 */
-export type SaveOpenDetailed =
-  | ({ ok: true } & SaveOpenResult)
-  | { ok: false; code: "future-version" | "invalid-version" | "corrupt"; message: string };
-
-export function migrateWithReportDetailed(raw: unknown): SaveOpenDetailed {
-  const versionCheck = inspectSaveVersion(raw);
-  if (!versionCheck.ok) {
-    return { ok: false, code: versionCheck.code, message: versionCheck.message };
-  }
-  const s = raw as Partial<GameState>;
-  if (!s.classId || !CLASSES.some((c) => c.id === s.classId)) {
-    return {
-      ok: false,
-      code: "corrupt",
-      message: "存檔冇有效職業，開啟唔到，唔會覆寫現有進度。",
-    };
-  }
-  const base = newGame(
-    typeof s.name === "string" && s.name.trim() ? s.name.trim().slice(0, 12) : "夜巡者",
-    s.classId,
-  );
-  const num = clampedInt;
-  const repairs: string[] = [];
-  const skillIds = new Set(SKILLS.map((k) => k.id));
-  const locIds = new Set(LOCATIONS.map((l) => l.id));
-  const equipIds = new Set(EQUIPMENT.map((e) => e.id));
-  const questIds = new Set(SIDE_QUESTS.map((q) => q.id));
-  const collectIds = new Set(COLLECTIBLES.map((c) => c.id));
-  const anomalyIds = new Set(ANOMALIES.map((a) => a.id));
-  const eventIds = new Set(STREET_EVENTS.map((e) => e.id));
-  const keyChoiceIds = new Set(KEY_CHOICES.map((k) => k.id));
-  const anchorIds = new Set(PATROL_ANCHORS.map((a) => a.id));
-  const linkIds = new Set(DEDUCTION_LINKS.map((l) => l.id));
-  const noteIds = new Set(NOTE_FRAGMENTS.map((n) => n.id));
-  // id 陣列欄位：清走未知／重複 id，並且報告，唔靜靜雞吞咗
-  const ids = (value: unknown, known: ReadonlySet<string>, label: string): string[] => {
-    const kept = knownIds(value, known);
-    if (Array.isArray(value) && value.length !== kept.length) {
-      repairs.push(`${label}有 ${value.length - kept.length} 個唔存在或重複嘅 id，已清走`);
-    }
-    return kept;
-  };
-  const equipment = ids(s.equipment, equipIds, "裝備");
-  const cleared = knownIdEnum(s.cleared, locIds, ["truth", "hard"] as const);
-  const questsDone = ids(s.questsDone, questIds, "支線完成記錄");
-  const keyChoices = knownIdEnum(s.keyChoices, keyChoiceIds, ["private", "trust"] as const);
-  const choiceIds = new Set(Object.keys(keyChoices));
-
-  // 跨欄位一致性（欄位之間互相引用嘅 id，唔一致就修復 + 報告）：
-  // 1. 已裝備必須係已擁有裝備；v0.9.8 四槽逐槽驗證，
-  // 舊存檔單件 equipped 自動放入佢自己個槽
-  let legacyEquipped: string | null = null;
-  if (typeof s.equipped === "string") {
-    if (equipment.includes(s.equipped)) legacyEquipped = s.equipped;
-    else repairs.push(`已裝備「${s.equipped}」唔喺擁有裝備入面，已卸下`);
-  }
-  const slotsNorm = normalizeEquippedSlots(s.equippedSlots, legacyEquipped, equipment);
-  repairs.push(...slotsNorm.repairs);
-  const equippedSlots = slotsNorm.slots;
-  const equipped = syncLegacyEquipped(equippedSlots);
-  // 2. 裝備強化等級只可以屬於已擁有裝備（未擁有就預先 +5 係幽靈引用）
-  const equipLevelsAll = knownIdNumbers(s.equipLevels, equipIds, 0, 5);
-  const equipLevels = Object.fromEntries(
-    Object.entries(equipLevelsAll).filter(([id]) => equipment.includes(id)),
-  );
-  const ghostLevels = Object.keys(equipLevelsAll).length - Object.keys(equipLevels).length;
-  if (ghostLevels > 0) repairs.push(`${ghostLevels} 件未擁有裝備嘅強化等級已清走`);
-  // 3. 裏真相必須係真相結案嘅案件
-  const innerRaw = ids(s.innerTruths, locIds, "裏真相記錄");
-  const inner = repairSubset(
-    innerRaw,
-    new Set(Object.entries(cleared).filter(([, v]) => v === "truth").map(([id]) => id)),
-  );
-  if (inner.removed.length > 0)
-    repairs.push(`裏真相 ${inner.removed.join("、")} 未以真相結案，已清走`);
-  // 4. 永久證據同關鍵抉擇必須一對一（揀咗必有證據，有證據必揀過）
-  const evidenceRaw = Array.isArray(s.evidence) ? ids(s.evidence, keyChoiceIds, "永久證據") : [];
-  const evidence = repairSubset(evidenceRaw, choiceIds);
-  if (evidence.removed.length > 0)
-    repairs.push(`永久證據 ${evidence.removed.join("、")} 冇對應關鍵抉擇，已清走`);
-  const missingEvidence = [...choiceIds].filter((id) => !evidence.kept.includes(id));
-  if (missingEvidence.length > 0)
-    repairs.push(`關鍵抉擇 ${missingEvidence.join("、")} 欠永久證據，已補返入檔案`);
-  // 5. 延遲後果兌現記錄必須有對應關鍵抉擇
-  const delayedRaw = ids(s.delayedApplied, keyChoiceIds, "延遲後果記錄");
-  const delayed = repairSubset(delayedRaw, choiceIds);
-  if (delayed.removed.length > 0)
-    repairs.push(`延遲後果 ${delayed.removed.join("、")} 冇對應關鍵抉擇，已清走`);
-  // 6. 已接支線唔應該同時係已完成（完成咗就唔再係進行中）
-  const acceptedRaw = ids(s.acceptedQuests, questIds, "已接支線");
-  const accepted = repairSubset(
-    acceptedRaw,
-    new Set([...questIds].filter((id) => !questsDone.includes(id))),
-  );
-  if (accepted.removed.length > 0)
-    repairs.push(`${accepted.removed.length} 條已完成支線仲掛住「進行中」，已清走`);
-  // 7. 異色夜巡要六案全結先開到
-  const allClearedSave = LOCATIONS.every((l) => cleared[l.id]);
-  if (s.altNight === true && !allClearedSave)
-    repairs.push("異色夜巡未通關就開咗，已關返（通關後再開）");
-  // 8. 鎖定只可以屬於已擁有裝備；舊存檔冇呢欄，傳聞遺物自動鎖返保護
-  const lockedRaw = Array.isArray(s.lockedEquipment)
-    ? ids(s.lockedEquipment, equipIds, "鎖定裝備")
-    : EQUIPMENT.filter((e) => e.rarity === "legendary" && equipment.includes(e.id)).map((e) => e.id);
-  const locked = repairSubset(lockedRaw, new Set(equipment));
-  if (locked.removed.length > 0)
-    repairs.push(`${locked.removed.length} 件未擁有裝備嘅鎖定記錄已清走`);
-  // 9. 未辨識裝備：未知 id 清走，重複份數保留（辨識嗰陣轉強化），封頂 20 份
-  const unidentifiedRaw = Array.isArray(s.unidentified) ? s.unidentified : [];
-  const unidentified = unidentifiedRaw
-    .filter((id): id is string => typeof id === "string" && equipIds.has(id) && !equipment.includes(id))
-    .slice(0, 20);
-  if (unidentifiedRaw.length !== unidentified.length)
-    repairs.push(`未辨識裝備有 ${unidentifiedRaw.length - unidentified.length} 份唔成立（未知／已擁有），已清走`);
-  // 10. 圖鑑記錄：已擁有同未辨識嘅都算曾經攞過，分解咗都唔消失
-  const everOwned = [
-    ...new Set([
-      ...ids(s.everOwned, equipIds, "裝備圖鑑記錄"),
-      ...equipment,
-      ...unidentified,
-    ]),
-  ];
-  // 11. 第一案垂直切片：調查位／靈視只收已知 id；未查齊 3 位 + 開齊
-  // 2 靈視就已經有選擇，係唔成立嘅進度，清走選擇俾玩家跟次序再揀。
-  const sliceRaw =
-    s.firstCaseSlice && typeof s.firstCaseSlice === "object" ? s.firstCaseSlice : null;
-  const sliceSpots = ids(
-    sliceRaw?.spots,
-    new Set(FIRST_CASE_SLICE.spots.map((spot) => spot.id)),
-    "第一案調查位",
-  );
-  const sliceSpirit = ids(
-    sliceRaw?.spirit,
-    new Set(FIRST_CASE_SLICE.spirit.map((spirit) => spirit.id)),
-    "第一案靈視",
-  );
-  const sliceChoiceRaw = sliceRaw?.choice;
-  const sliceChoice =
-    (sliceChoiceRaw === "guard-taboo" || sliceChoiceRaw === "answer-seventh") &&
-    sliceSpots.length === FIRST_CASE_SLICE.spots.length &&
-    sliceSpirit.length === FIRST_CASE_SLICE.spirit.length
-      ? sliceChoiceRaw
-      : null;
-  if (sliceChoiceRaw && !sliceChoice)
-    repairs.push("第一案選擇未完成 3 調查位 + 2 靈視就已記錄，已清走俾你跟次序再揀");
-
-  // 驗證原則：逐欄位重建，唔 spread 未驗證嘅存檔物件入狀態——
-  // 未知欄位丟棄、未知 id 過濾（engine.knownIds）、數值 clamp、
-  // 跨欄位 id 一致性修復（上面 1-7）。舊版存檔缺嘅新欄位由 base
-  // 預設補齊，呢個就係遷移；version 永遠寫返當前版。
-  // 12. 成長配裝：主動技槽只收已學主動技；天賦鏈／點數／裝備上限驗證
-  const learnedSkills = ids(s.skills, skillIds, "技能");
-  const activeNorm = normalizeActiveSlots(s.activeSlots, learnedSkills);
-  repairs.push(...activeNorm.repairs);
-  const talentNorm = normalizeTalents(
-    s.talents,
-    s.equippedTalents,
-    talentPointsTotal(num(s.level, 1, 1, LEVEL_CAP), Object.keys(cleared).length),
-  );
-  repairs.push(...talentNorm.repairs);
-
-  const game: GameState = {
-    ...base,
-    version: CURRENT_SAVE_VERSION,
-    name: base.name,
-    level: num(s.level, 1, 1, LEVEL_CAP),
-    xp: num(s.xp, 0, 0, 100000),
-    skillPoints: num(s.skillPoints, 0, 0, 99),
-    coins: num(s.coins, 0, 0, 999999),
-    battles: num(s.battles, 0, 0, 999999),
-    truthEndings: num(s.truthEndings, 0, 0, LOCATIONS.length),
-    skills: learnedSkills,
-    cleared,
-    equipment,
-    equipped,
-    equippedSlots,
-    activeSlots: activeNorm.slots,
-    talents: talentNorm.unlocked,
-    equippedTalents: talentNorm.equipped,
-    daily:
-      s.daily && typeof s.daily === "object"
-        ? {
-            date: typeof s.daily.date === "string" ? s.daily.date : "",
-            done: s.daily.done === true,
-            streak: num(s.daily.streak, 0, 0, 9999),
-            lastDate: typeof s.daily.lastDate === "string" ? s.daily.lastDate : "",
-          }
-        : base.daily,
-    questsDone,
-    collected: ids(s.collected, collectIds, "收集記錄"),
-    equipLevels,
-    anomaliesDone: ids(s.anomaliesDone, anomalyIds, "異變記錄"),
-    prologueSeen: s.prologueSeen === true || (typeof s.battles === "number" && s.battles > 0),
-    streetEventsSeen: ids(s.streetEventsSeen, eventIds, "街頭事件記錄"),
-    innerTruths: inner.kept,
-    teaBuff: s.teaBuff === true,
-    altNight: s.altNight === true && allClearedSave,
-    acceptedQuests: accepted.kept,
-    retainedTruth: knownIdNumbers(s.retainedTruth, locIds, 0, 20),
-    soundOn: s.soundOn !== false,
-    retreatStreak: knownIdNumbers(s.retreatStreak, locIds, 0, 99),
-    companionMemory:
-      s.companionMemory && typeof s.companionMemory === "object"
-        ? Object.fromEntries(
-            Object.entries(s.companionMemory).filter(
-              ([id, v]) => COMPANIONS.some((c) => c.id === id) && typeof v === "string",
-            ),
-          )
-        : {},
-    keyChoices,
-    evidence: [...evidence.kept, ...missingEvidence],
-    delayedApplied: delayed.kept,
-    patrolMemories: ids(s.patrolMemories, anchorIds, "巡夜記憶"),
-    tramBranches: Array.isArray(s.tramBranches)
-      ? [...new Set(s.tramBranches.filter((k) => typeof k === "string" && /^\d{4}-\d{2}-\d{2}:(arriving|passing|departing|waiting)$/.test(k)))].slice(-28)
-      : [],
-    dropPity: num(s.dropPity, 0, 0, 99),
-    lockedEquipment: locked.kept,
-    unidentified,
-    everOwned,
-    firstCaseSlice: { spots: sliceSpots, spirit: sliceSpirit, choice: sliceChoice },
-    loopPatrol:
-      s.loopPatrol && typeof s.loopPatrol === "object"
-        ? {
-            date:
-              typeof s.loopPatrol.date === "string" &&
-              /^\d{4}-\d{2}-\d{2}$/.test(s.loopPatrol.date)
-                ? s.loopPatrol.date
-                : "",
-            cleared: s.loopPatrol.cleared === true,
-            best: num(s.loopPatrol.best, 0, 0, LOOP_CLEAR_STREAK),
-            clears: num(s.loopPatrol.clears, 0, 0, 9999),
-          }
-        : base.loopPatrol,
-    // 連線只可以屬於已結案案件：未結案就連咗係幽靈進度，清走
-    deductionLinks: repairSubset(
-      ids(s.deductionLinks, linkIds, "線索連線記錄"),
-      new Set(
-        DEDUCTION_LINKS.filter((l) => cleared[l.locId]).map((l) => l.id),
-      ),
-    ).kept,
-    // 夜巡筆記碎片：舊存檔冇呢欄補空陣列；未知／重複 id 清走並報告
-    noteFragments: ids(s.noteFragments, noteIds, "夜巡筆記碎片記錄"),
-    // 主線 B 事實：舊存檔補空；未知／重複清走，唔成立嘅組合
-    // （交還咗但未接）由 normalize 補返前置事實，唔卡關。
-    mainlineB: (() => {
-      const normalized = normalizeMainlineBFacts(s.mainlineB);
-      if (Array.isArray(s.mainlineB)) {
-        // 只計真係清走嘅未知／重複；補返前置事實令陣列變長
-        // 唔係清走，唔好計到負數（audit P2）。
-        const knownUnique = new Set(
-          s.mainlineB.filter((f) => typeof f === "string" && normalized.includes(f as MainlineBFact)),
-        ).size;
-        const removed = s.mainlineB.length - knownUnique;
-        if (removed > 0)
-          repairs.push(`主線 B 記錄有 ${removed} 個唔存在或重複嘅事實，已清走`);
-        if (normalized.length > knownUnique)
-          repairs.push("主線 B 記錄缺前置事實，已按進度補返，唔會卡關");
-      }
-      return normalized;
-    })(),
-    pos:
-      s.pos &&
-      typeof s.pos.x === "number" &&
-      Number.isFinite(s.pos.x) &&
-      typeof s.pos.z === "number" &&
-      Number.isFinite(s.pos.z)
-        ? { x: Math.max(-27, Math.min(27, s.pos.x)), z: Math.max(-70, Math.min(72, s.pos.z)) }
-        : base.pos,
-  };
-  return {
-    ok: true,
-    game,
-    repairs,
-    fromVersion: versionCheck.fromVersion,
-    toVersion: versionCheck.toVersion,
-    migrations: versionCheck.migrations,
-  };
-}
-
-export function migrateWithReport(raw: unknown): SaveOpenResult | null {
-  const opened = migrateWithReportDetailed(raw);
-  return opened.ok ? opened : null;
-}
-
-export function migrate(raw: unknown): GameState | null {
-  return migrateWithReport(raw)?.game ?? null;
-}
-
-/** 三種存檔共用試開入口（詳細版）：JSON 字串 → 版本檢查 →
- *  逐級遷移 → ID 一致性修復報告。未來版／損毀分清回傳，唔 throw。 */
-export function tryOpenSaveTextDetailed(text: string): SaveOpenDetailed {
-  try {
-    return migrateWithReportDetailed(JSON.parse(text));
-  } catch {
-    return {
-      ok: false,
-      code: "corrupt",
-      message: "存檔內容解析唔到（可能截斷或者貼漏），開啟唔到，唔會覆寫現有進度。",
-    };
-  }
-}
-
-/** 三種存檔共用試開入口：成功回傳遷移結果，失敗回傳 null。 */
-export function tryOpenSaveText(text: string): SaveOpenResult | null {
-  const opened = tryOpenSaveTextDetailed(text);
-  return opened.ok ? opened : null;
-}
-
-/** 遷移 + 修復一句報告：載入提示同存檔頁試開共用同一講法。 */
-export function saveOpenReportText(opened: SaveOpenResult): string {
-  const parts: string[] = [];
-  if (opened.migrations.length > 0) {
-    parts.push(
-      `存檔已由 v${opened.fromVersion} 遷移去 v${opened.toVersion}（${opened.migrations.join("；")}）`,
-    );
-  }
-  if (opened.repairs.length > 0) {
-    parts.push(
-      `載入檢查修復咗 ${opened.repairs.length} 處 ID 唔一致：${opened.repairs.join("；")}`,
-    );
-  }
-  return parts.length > 0 ? `${parts.join("。")}。` : "";
-}
-
-/** 第一案垂直切片完成定義：3 調查位 + 2 靈視 + 已二選一，先入得戰鬥。 */
-export function firstCaseSliceComplete(state: GameState): boolean {
-  return (
-    state.firstCaseSlice.spots.length === FIRST_CASE_SLICE.spots.length &&
-    state.firstCaseSlice.spirit.length === FIRST_CASE_SLICE.spirit.length &&
-    state.firstCaseSlice.choice !== null
-  );
-}
-
-export function firstCaseChoiceDef(state: GameState) {
-  return FIRST_CASE_SLICE.choices.find((c) => c.id === state.firstCaseSlice.choice) ?? null;
-}
-
-/** 第一案節奏五段：由現有進度推導而家第幾段（0 聽聲 → 4 入案）。
- *  每段得一個目標，做完先開下一段，唔使新存檔欄位。 */
-export function firstCaseStageIndex(state: GameState): number {
-  const slice = state.firstCaseSlice;
-  if (slice.spots.length === 0) return 0;
-  if (slice.spots.length < FIRST_CASE_SLICE.spots.length) return 1;
-  if (slice.spirit.length < FIRST_CASE_SLICE.spirit.length) return 2;
-  if (!slice.choice) return 3;
-  return 4;
-}
-
-export type FirstCaseReward = { xp: number; coins: number };
-
-export function firstCaseRewardText(reward: FirstCaseReward): string {
-  return actionEffectsText(reward);
-}
-
-/** 選擇結案兌現：真相／硬贏唔同獎勵，揀之前同結案卡共用同一份數字。 */
-export function firstCaseClearReward(
-  choiceId: FirstCaseChoiceId | null,
-  outcome: "truth" | "hard",
-): FirstCaseReward | null {
-  const choice = FIRST_CASE_SLICE.choices.find((c) => c.id === choiceId);
-  return choice ? choice.clearReward[outcome] : null;
-}
-
-/**
- * 第一案下一步指引：一句講明去邊、做咩、撳邊度。
- * tracker、調查對話同卷宗共用，唔會三處講三個版本。
- */
-export function firstCaseNextStep(state: GameState): {
-  stageIndex: number;
-  action: string;
-  targetLabel: string;
-} {
-  const slice = state.firstCaseSlice;
-  const stageIndex = firstCaseStageIndex(state);
-  if (state.cleared[FIRST_CASE_SLICE.caseId]) {
-    return {
-      stageIndex: 4,
-      action: "第一案已結案，去圖鑑睇選擇評價同已兌現獎勵",
-      targetLabel: "圖鑑",
-    };
-  }
-  const nextSpot = FIRST_CASE_SLICE.spots.find((spot) => !slice.spots.includes(spot.id));
-  if (nextSpot) {
-    return {
-      stageIndex,
-      action: `跟橙金帶去${nextSpot.guideLabel}，撳「查線索 ${slice.spots.length + 1}/3」`,
-      targetLabel: nextSpot.guideLabel,
-    };
-  }
-  const nextSpirit = FIRST_CASE_SLICE.spirit.find((spirit) => !slice.spirit.includes(spirit.id));
-  if (nextSpirit) {
-    return {
-      stageIndex,
-      action: `跟橙金帶返彩虹站入口，撳卷宗開${nextSpirit.label}（${slice.spirit.length + 1}/2）`,
-      targetLabel: "彩虹站入口卷宗",
-    };
-  }
-  if (!slice.choice) {
-    return {
-      stageIndex,
-      action: "跟橙金帶返彩虹站入口卷宗，睇清入場效果同結案獎勵先二選一",
-      targetLabel: "彩虹站入口卷宗",
-    };
-  }
-  const choice = firstCaseChoiceDef(state);
-  return {
-    stageIndex,
-    action: `跟橙金帶返彩虹站入口卷宗，撳「入案調查」承受「${choice?.label ?? "你嘅選擇"}」`,
-    targetLabel: "彩虹站入口卷宗",
-  };
-}
-
-/**
- * 第一案狀態機防卡：五段係明確狀態，任何進度都推導到一個狀態，
- * 唔會出現「冇下一步」嘅死位。前置未齊就標 blocked 並俾回復路徑；
- * 每個狀態都有卷宗保底入口，行唔到去調查位都唔會卡死。
- */
-export function firstCaseMachine(state: GameState): {
-  stageIndex: number;
-  stageId: string;
-  status: "ready" | "blocked" | "done";
-  currentLabel: string;
-  nextLabel: string;
-  blockedReason: string | null;
-  recovery: string;
-} {
-  const slice = state.firstCaseSlice;
-  const stageIndex = firstCaseStageIndex(state);
-  const stage = FIRST_CASE_SLICE.stages[stageIndex]!;
-  const nextLabel =
-    stageIndex + 1 < FIRST_CASE_SLICE.stages.length
-      ? FIRST_CASE_SLICE.stages[stageIndex + 1]!.label
-      : "結案";
-  if (state.cleared[FIRST_CASE_SLICE.caseId]) {
-    return {
-      stageIndex: 4,
-      stageId: "done",
-      status: "done",
-      currentLabel: "已結案",
-      nextLabel: "檔案",
-      blockedReason: null,
-      recovery: "第一案已結案，選擇同獎勵記錄喺圖鑑，唔使再行五段。",
-    };
-  }
-  const duplicated =
-    new Set(slice.spots).size !== slice.spots.length ||
-    new Set(slice.spirit).size !== slice.spirit.length;
-  let blockedReason: string | null = null;
-  if (duplicated) blockedReason = "進度有重複記錄";
-  else if (slice.spirit.length > 0 && slice.spots.length < FIRST_CASE_SLICE.spots.length)
-    blockedReason = "靈視開咗但禁忌三線索未齊";
-  else if (
-    slice.choice &&
-    (slice.spots.length < FIRST_CASE_SLICE.spots.length ||
-      slice.spirit.length < FIRST_CASE_SLICE.spirit.length)
-  )
-    blockedReason = "已記錄選擇但前置未齊";
-  const recoveryByStage = [
-    "保底：去彩虹站入口開卷宗，調查位 1 可以直接喺卷宗查，獎勵照派。",
-    "保底：下一個調查位喺卷宗可以直接查，唔使喺街道搵位，獎勵照派。",
-    "保底：靈視掣就喺卷宗入面，逐次開，開完即時派獎勵。",
-    "保底：二選一喺卷宗入面，兩個選擇嘅入場效果同結案獎勵都寫明先揀。",
-    "保底：入案掣喺卷宗最底；撤退唔扣嘢，選擇同線索保留，再入案照樣兌現獎勵。",
-  ];
-  return {
-    stageIndex,
-    stageId: stage.id,
-    status: blockedReason ? "blocked" : "ready",
-    currentLabel: stage.label,
-    nextLabel,
-    blockedReason,
-    recovery: blockedReason
-      ? `唔使重開：跟下一步補返前置就得，已經攞到嘅獎勵唔會收返。${recoveryByStage[stageIndex]}`
-      : recoveryByStage[stageIndex]!,
-  };
-}
-
-/** 第一案三級提示：方向 → 精確下一步 → 保底回復，逐級講多啲，唔一次塞爆。 */
-export function firstCaseHints(state: GameState): [string, string, string] {
-  const machine = firstCaseMachine(state);
-  const stage = FIRST_CASE_SLICE.stages[machine.stageIndex]!;
-  const next = firstCaseNextStep(state);
-  const rewardHint =
-    machine.stageIndex < 2
-      ? `查完即時派${firstCaseRewardText(FIRST_CASE_SLICE.spots[state.firstCaseSlice.spots.length]?.reward ?? { xp: 0, coins: 0 })}。`
-      : machine.stageIndex === 2
-        ? `開完即時派${firstCaseRewardText(FIRST_CASE_SLICE.spirit[state.firstCaseSlice.spirit.length]?.reward ?? { xp: 0, coins: 0 })}。`
-        : machine.stageIndex === 3
-          ? `守禁忌真相結案派${firstCaseRewardText(FIRST_CASE_SLICE.choices[0].clearReward.truth)}；破禁忌派${firstCaseRewardText(FIRST_CASE_SLICE.choices[1].clearReward.truth)}，但入場怨氣 +10。`
-          : "打完按你嘅選擇兌現結案獎勵；撤退唔派但唔扣嘢，選擇保留。";
-  return [
-    `提示一（方向）：而家係第${machine.stageIndex + 1}段「${stage.label}」，目標係${stage.goal}。`,
-    `提示二（精確）：${next.action}。${rewardHint}`,
-    `提示三（保底）：${machine.blockedReason ? `狀態異常：${machine.blockedReason}。` : ""}${machine.recovery}`,
-  ];
-}
-
-/** 選擇評價（揀之前）：風險／回報分級，唔扮有唯一正解。 */
-export function firstCaseChoiceProfile(choiceId: FirstCaseChoiceId): {
-  style: string;
-  risk: number;
-  reward: number;
-  verdict: string;
-} {
-  return choiceId === "guard-taboo"
-    ? {
-        style: "穩陣陪等型",
-        risk: 2,
-        reward: 3,
-        verdict: "入場怨氣低、專注多一格，適合先求穩陣結案；結案回報較少。",
-      }
-    : {
-        style: "冒險共鳴型",
-        risk: 5,
-        reward: 5,
-        verdict: "入場怨氣高但弱點即刻揭示，真相結案回報最高；適合有把握打斷蓄力嗰陣揀。",
-      };
-}
-
-/** 結案評價：線索／靈視齊全打底，真相結局、推理命中同選擇風險一齊計。 */
-export function firstCaseEvaluation(input: {
-  choiceId: FirstCaseChoiceId | null;
-  outcome: "truth" | "hard";
-  deductionsCorrect: number;
-  deductionsTotal: number;
-}): { grade: string; score: number; title: string; feedback: string } {
-  const profile = input.choiceId ? firstCaseChoiceProfile(input.choiceId) : null;
-  const deductionRatio =
-    input.deductionsTotal > 0
-      ? Math.max(0, Math.min(1, input.deductionsCorrect / input.deductionsTotal))
-      : 0;
-  const score = Math.round(
-    40 +
-      (input.outcome === "truth" ? 30 : 15) +
-      deductionRatio * 20 +
-      (profile ? profile.risk * 2 : 0),
-  );
-  const grade = score >= 92 ? "S" : score >= 80 ? "A" : score >= 65 ? "B" : "C";
-  const title =
-    grade === "S"
-      ? "第七下交代得清清楚楚"
-      : grade === "A"
-        ? "線索同選擇都對得上"
-        : grade === "B"
-          ? "查到大半，檔案仲有位補"
-          : "逼退咗怪事，真相未齊";
-  const feedback =
-    input.outcome === "truth"
-      ? deductionRatio >= 1
-        ? "三線索、兩靈視、三重推理全部對上，呢個就係完整閉環。"
-        : `真相結局達成，推理中 ${input.deductionsCorrect}/${input.deductionsTotal}；重訪答齊可以追裏真相。`
-      : `硬贏結案，推理中 ${input.deductionsCorrect}/${input.deductionsTotal}；選擇獎勵照派，重訪儲滿真相可以改寫檔案。`;
-  return { grade, score, title, feedback };
-}
 
 // ---------- 裝備套裝／效果比較／背包 ----------
 // 套裝：集齊一對就生效，唔使裝備（derivedStats 同 UI 共用呢張表，
@@ -1036,13 +264,7 @@ export function equipEffectText(id: string, lv: number): string {
  * 同套裝協同。分數只係建議，唔取代玩家打法；同用途比較仍然
  * 用返實際效果差，唔會俾加權分呃。
  */
-const EQUIP_FAMILY_SCALE: Record<string, number> = {
-  調查: 10, 安撫: 10, 攻擊: 5, 膽量: 3, 知識: 2, 運氣: 2, 推理: 6, 特殊技: 1, 結案幣: 10,
-};
-const EQUIP_FAMILY_WEIGHT: Record<string, number> = {
-  調查: 1.5, 推理: 1.4, 安撫: 1.35, 攻擊: 1.25, 特殊技: 1.6,
-  知識: 1.15, 膽量: 1.1, 運氣: 0.9, 結案幣: 0.8,
-};
+// 用途歸一化／權重數值喺 game/balance.ts（EQUIP_FAMILY_SCALE／WEIGHT）
 export function equipWeightedScore(id: string, lv: number, ownedIds: string[] = []): number {
   const def = EQUIPMENT.find((e) => e.id === id);
   const effect = EQUIP_EFFECT[id];
@@ -1092,15 +314,14 @@ export function compareVerdict(
 
 /** 背包格數：已擁有 + 未辨識一齊計。12 件裝備得 10 格，
  *  逼玩家揀邊啲套裝留低；圖鑑記錄（everOwned）唔受分解影響。 */
-export const BAG_CAPACITY = 10;
+// BAG_CAPACITY 喺 game/balance.ts（上面 re-export 保持舊路徑）
 export function bagCount(g: Pick<GameState, "equipment" | "unidentified">): number {
   return g.equipment.length + g.unidentified.length;
 }
 
 /** 分解換幣：稀有度打底，強化等級每級 +10（強化咗嘅唔會白分解） */
-const DISMANTLE_BASE: Record<Rarity, number> = { common: 15, rare: 35, legendary: 90 };
 export function dismantleValue(rarity: Rarity, lv: number): number {
-  return DISMANTLE_BASE[rarity] + lv * 10;
+  return DISMANTLE_BASE[rarity] + lv * DISMANTLE_PER_LEVEL;
 }
 
 /** 辨識未辨識裝備（免費）：揭曉入袋，多出嘅份數轉強化，
@@ -1470,7 +691,7 @@ function derivedStats(g: GameState) {
 // 背包爆滿（BAG_CAPACITY 格）：新裝備自動分解換幣，寫明邊件換幾多，
 // 唔會靜靜雞唔見；圖鑑記錄照入 everOwned。
 // 保底：連續 DROP_PITY_MAX-1 宗結案冇掉落，下一宗（第 DROP_PITY_MAX 宗）必掉。
-const DROP_PITY_MAX = 3;
+// DROP_PITY_MAX 喺 game/balance.ts
 
 interface DropResult {
   id: string;
@@ -1713,7 +934,7 @@ interface Battle {
   stealthBonus: boolean;
 }
 
-const FOCUS_MAX = 4;
+// FOCUS_MAX 喺 game/balance.ts
 
 /** 打斷判定（全遊戲唯一標準，UI 文案同結算共用，Gemini 統一規則）：
  *  攻擊（任何命中，唔使弱點）、安撫成功、專屬技、主動技、線索必殺、職業解法、閃避
@@ -1773,7 +994,7 @@ function sootheChance(
     ),
   );
 }
-const DEDUCTION_THRESHOLDS = [30, 55, 80];
+// DEDUCTION_THRESHOLDS 喺 game/balance.ts
 
 function intentFor(loc: LocationDef, turn: number, phase2: boolean): EnemyIntent {
   const base = loc.intentPattern[(turn - 1) % loc.intentPattern.length] ?? "approach";
@@ -1886,7 +1107,7 @@ function maybeFirstChoiceBeat(b: Battle, courageCap: number) {
 
 // 幽靈電車×警戒連動：每 5 回合冷青電車經過一次，車身做流動掩體，
 // 嗰回合天光警戒凍結升溫（警戒時鐘停一回合，之後照升，唔係取消警戒）。
-const TRAM_PERIOD = 5;
+// TRAM_PERIOD 喺 game/balance.ts
 const tramPassTurn = (turn: number) => turn % TRAM_PERIOD === 0;
 function effectiveAlert(loc: LocationDef, turn: number): number {
   return alertLevelFor(loc, Math.max(1, turn - Math.floor(turn / TRAM_PERIOD)));
@@ -2033,84 +1254,15 @@ function genericHint(b: Battle, game: GameState): string {
   return "提示（三）下一步：調查儲真相去觸發推理；推理嗰陣記住街坊證詞，排除最戲劇化、最唔合常理嗰個選項。";
 }
 
-// ---------- 本機三槽輪替存檔（校驗 + 損毀自動讀前槽）----------
-// 每次寫入輪去下一槽，最新槽損毀（校驗唔過／解析失敗）就自動讀返前一槽並提示，
-// 唔會因為一次寫壞就成個進度冇晒。Server 存檔照行，三槽係本機保險。
-const SLOT_PREFIX = "ye-xun-xiang-gang-save-slot-";
-const LEGACY_SAVE_KEY = "ye-xun-xiang-gang-save-v1";
-export interface SlotInfo {
-  slot: number;
-  savedAt: number;
-  seq: number;
-  status: "ok" | "corrupt" | "empty";
-  /** 試開呢槽時自動修復嘅 ID 唔一致（冇就空） */
-  repairs?: string[];
-  /** 原存檔版本同遷移路徑（舊槽遷移報告） */
-  fromVersion?: number;
-  migrations?: string[];
-  /** 試開失敗原因（未來版／損毀分清，唔當普通壞槽） */
-  openError?: string;
-}
-function checksum(text: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(16).padStart(8, "0");
-}
-function readSlots(): (SlotInfo & { game: GameState | null })[] {
-  const out: (SlotInfo & { game: GameState | null })[] = [];
-  for (let slot = 0; slot < 3; slot++) {
-    try {
-      const raw = window.localStorage.getItem(SLOT_PREFIX + slot);
-      if (!raw) {
-        out.push({ slot, savedAt: 0, seq: 0, status: "empty", game: null });
-        continue;
-      }
-      const parsed = JSON.parse(raw) as {
-        savedAt?: number; seq?: number; checksum?: string; state?: string;
-      };
-      const savedAt = typeof parsed.savedAt === "number" ? parsed.savedAt : 0;
-      const seq = typeof parsed.seq === "number" ? parsed.seq : 0;
-      if (typeof parsed.state !== "string" || parsed.checksum !== checksum(parsed.state)) {
-        out.push({ slot, savedAt, seq, status: "corrupt", game: null });
-        continue;
-      }
-      // 試開：同 server／匯出碼共用入口，遷移 + ID 修復報告一齊返；
-      // 未來版槽標明原因，讀檔跳過但唔當損毀咁靜靜雞覆寫。
-      const opened = tryOpenSaveTextDetailed(parsed.state);
-      out.push({
-        slot, savedAt, seq,
-        status: opened.ok ? "ok" : "corrupt",
-        game: opened.ok ? opened.game : null,
-        repairs: opened.ok ? opened.repairs : [],
-        fromVersion: opened.ok ? opened.fromVersion : undefined,
-        migrations: opened.ok ? opened.migrations : [],
-        openError: opened.ok ? undefined : opened.message,
-      });
-    } catch {
-      // JSON 截斷都盡量撈返 seq/savedAt，判斷係咪最新槽損毀
-      let seq = 0;
-      let savedAt = 0;
-      try {
-        const raw = window.localStorage.getItem(SLOT_PREFIX + slot) ?? "";
-        seq = Number(/"seq"\s*:\s*(\d+)/.exec(raw)?.[1] ?? 0);
-        savedAt = Number(/"savedAt"\s*:\s*(\d+)/.exec(raw)?.[1] ?? 0);
-      } catch {
-        /* 撈唔到就當未知序號 */
-      }
-      out.push({ slot, savedAt, seq, status: "corrupt", game: null });
-    }
-  }
-  return out;
-}
+// ---------- 本機三槽輪替存檔（實作喺 game/saveGateway.ts）----------
+// 每次寫入輪去下一槽，最新槽損毀就自動讀返前一槽並提示；
+// App 只經 gateway 叫 readSlots／writeLocalSlot，唔直接掂儲存。
 
 type Tab = "world" | "quests" | "skills" | "codex" | "daily" | "save";
 
 export function App() {
   const queryClient = useQueryClient();
-  const saveQuery = useQuery({ queryKey: ["save"], queryFn: () => api.getSave({}) });
+  const saveQuery = useQuery({ queryKey: ["save"], queryFn: () => fetchServerSave(saveTransport) });
   const [game, setGame] = useState<GameState | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [tab, setTab] = useState<Tab>("world");
@@ -2361,11 +1513,9 @@ export function App() {
   const saveWriteBlockedRef = useRef(false);
   // 存檔操作串行鏈：putSave 同 deleteSave 排隊逐個做，保證次序——
   // 刪除前送出嘅存檔先完成、刪除後先輪到新角色存檔，唔會互相覆蓋。
-  const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const saveChainRef = useRef(createSaveOperationChain());
   function enqueueSaveOp(op: () => Promise<void>): Promise<void> {
-    const run = saveChainRef.current.then(op, op);
-    saveChainRef.current = run.catch(() => undefined);
-    return run;
+    return saveChainRef.current.enqueue(op);
   }
   function queueSave(text: string) {
     if (saveWriteBlockedRef.current) return;
@@ -2406,7 +1556,7 @@ export function App() {
   function writeLocalBackup(text: string, force = false) {
     const r = slotRef.current;
     const now = Date.now();
-    if (!force && now - r.lastWriteAt < 4000) {
+    if (!force && now - r.lastWriteAt < LOCAL_BACKUP_THROTTLE_MS) {
       r.pendingText = text;
       if (!r.timer) {
         const epoch = saveEpochRef.current;
@@ -2422,7 +1572,7 @@ export function App() {
             r.pendingText = null;
             writeLocalBackup(t, true);
           }
-        }, 4000 - (now - r.lastWriteAt));
+        }, LOCAL_BACKUP_THROTTLE_MS - (now - r.lastWriteAt));
       }
       return;
     }
@@ -2430,16 +1580,10 @@ export function App() {
     r.lastWriteAt = now;
     // 寫入即驗證：寫完讀返嚟對校驗碼，唔過就即刻寫下一槽，唔等下次開 game 先發現。
     for (let attempt = 0; attempt < 2; attempt++) {
-      r.slot = (r.slot + 1) % 3;
+      r.slot = (r.slot + 1) % SAVE_SLOT_COUNT;
       r.seq += 1;
       try {
-        window.localStorage.setItem(
-          SLOT_PREFIX + r.slot,
-          JSON.stringify({ savedAt: now, seq: r.seq, checksum: checksum(text), state: text }),
-        );
-        const back = window.localStorage.getItem(SLOT_PREFIX + r.slot);
-        const parsed = back ? (JSON.parse(back) as { checksum?: string; state?: string }) : null;
-        if (parsed?.state === text && parsed.checksum === checksum(text)) {
+        if (writeLocalSlot(window.localStorage, r.slot, r.seq, text, now)) {
           setLastVerifiedAt(Date.now());
           break;
         }
@@ -2464,7 +1608,7 @@ export function App() {
     try {
       await enqueueSaveOp(async () => {
         if (epoch !== saveEpochRef.current) return;
-        const r = await api.putSave({ state: text });
+        const r = await pushServerSave(saveTransport, text);
         if (epoch !== saveEpochRef.current) return;
         if (!r.ok) {
           setNotice("未登入狀態玩緊，進度已存本機備份；登入後會自動同步，或者用匯出碼備份。");
@@ -2482,7 +1626,7 @@ export function App() {
         setNotice("存檔去唔到 server，進度已存本機備份，網絡返嚟會自動重試，唔使驚唔見。");
         window.setTimeout(() => {
           if (epoch === saveEpochRef.current) void flushSave();
-        }, Math.min(15000, 2000 * q.retry));
+        }, saveRetryDelayMs(q.retry));
       }
     } finally {
       q.saving = false;
@@ -2491,14 +1635,6 @@ export function App() {
   }
   // 重開清狀態：全部暫態（戰鬥／對話／分頁／教學／toast／存檔佇列／
   // 待寫槽 timer）一次清晒，新角色唔會繼承舊角色嘅畫面同待送存檔。
-  function clearLocalSlots() {
-    try {
-      window.localStorage.removeItem(LEGACY_SAVE_KEY);
-      for (let i = 0; i < 3; i++) window.localStorage.removeItem(SLOT_PREFIX + i);
-    } catch {
-      /* 清唔到都唔阻流程，server 存檔照行 */
-    }
-  }
   function resetTransientState() {
     saveEpochRef.current += 1;
     setBattle(null);
@@ -2572,16 +1708,7 @@ export function App() {
     // 三槽：揀序號最新而且校驗通過嗰槽；最新槽損毀就自動讀返前一槽並提示
     const slots = readSlots();
     setSlotInfo(slots.map(({ game: _g, ...info }) => info));
-    const valid = slots.filter((x) => x.status === "ok" && x.game);
-    const newestValid = valid.sort((a, b) => b.seq - a.seq || b.savedAt - a.savedAt)[0];
-    const newestAny = [...slots].sort((a, b) => b.seq - a.seq || b.savedAt - a.savedAt)[0];
-    // 損毀槽：序號新過有效槽，或者序號撈唔到（可能係最新槽截斷到連 seq 都冇）
-    const corruptSlot =
-      slots.find((x) => x.status === "corrupt" && x.seq === 0) ??
-      (newestAny?.status === "corrupt" ? newestAny : undefined);
-    const fellBack = Boolean(
-      corruptSlot && newestValid && (corruptSlot.seq > newestValid.seq || corruptSlot.seq === 0),
-    );
+    const { newestValid, newestAny, corruptSlot, fellBack } = selectLocalSave(slots);
     if (newestValid) {
       slotRef.current.slot = newestValid.slot;
       slotRef.current.seq = Math.max(newestValid.seq, newestAny?.seq ?? 0);
@@ -2599,23 +1726,18 @@ export function App() {
       : "";
     if (!localState) {
       // 舊版單槽備份遷移：試開讀到就用，之後寫入自動入三槽
-      try {
-        const raw = window.localStorage.getItem(LEGACY_SAVE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw) as { savedAt?: number; state?: string };
-          if (typeof parsed.state === "string") {
-            const opened = tryOpenSaveText(parsed.state);
-            localState = opened?.game ?? null;
-            localReport = opened ? saveOpenReportText(opened) : "";
-            localAt = typeof parsed.savedAt === "number" ? parsed.savedAt : 0;
-          }
-        }
-      } catch {
-        /* 舊備份壞咗就用 server 嗰份 */
+      const legacy = readLegacyLocalSave(window.localStorage, tryOpenSaveTextDetailed);
+      if (legacy) {
+        localState = legacy.opened.game;
+        localReport = saveOpenReportText({
+          ...legacy.opened,
+          toVersion: CURRENT_SAVE_VERSION,
+        });
+        localAt = legacy.savedAt;
       }
     }
     // 揀較新嗰份：本機明顯新過 server（斷網期間玩咗）就用本機，之後自動同步返上 server
-    if (localState && (!serverState || localAt > serverAt + 1000)) {
+    if (localState && (!serverState || isLocalSaveNewer(localAt, serverAt))) {
       setGame(localState);
       lastSaved.current = "";
       lastCoreRef.current = "";
@@ -2629,15 +1751,15 @@ export function App() {
         );
       else if (serverCorrupt)
         setNotice("Server 存檔讀唔到，已經用本機三槽備份接返進度，同步緊。" + localReport);
-      else if (serverState && JSON.stringify(localState) !== JSON.stringify(serverState))
+      else if (serverState && serializeSaveState(localState) !== serializeSaveState(serverState))
         setNotice("搵返本機備份進度（新過 server 存檔），已經幫你接返，同步緊。" + localReport);
       else if (localReport) setNotice(localReport);
     } else if (serverState) {
       setGame(serverState);
-      lastSaved.current = serverNeedsRewrite ? "" : JSON.stringify(serverState);
+      lastSaved.current = serverNeedsRewrite ? "" : serializeSaveState(serverState);
       lastCoreRef.current = serverNeedsRewrite
         ? ""
-        : JSON.stringify({ ...serverState, pos: undefined });
+        : serializeSaveCore(serverState);
       if (fellBack)
         setNotice(
           `最新本機存檔槽（槽 ${"ABC"[corruptSlot!.slot]}）校驗唔過，可能損毀咗。Server 存檔完整，已經用 server 進度，唔使驚。${serverReport}`,
@@ -2658,7 +1780,7 @@ export function App() {
     }
     {
       const chosen =
-        localState && (!serverState || localAt > serverAt + 1000)
+        localState && (!serverState || isLocalSaveNewer(localAt, serverAt))
           ? localState
           : serverState ?? (fellBack ? localState : null);
       if (chosen) {
@@ -2686,15 +1808,15 @@ export function App() {
 
   useEffect(() => {
     if (!loaded || !game) return;
-    const text = JSON.stringify(game);
+    const text = serializeSaveState(game);
     if (text === lastSaved.current) return;
     writeLocalBackup(text);
     // 效能 P0：淨係位置變咗就唔密密打 server（本機三槽已記低，閂 app 前強制同步）
-    const core = JSON.stringify({ ...game, pos: undefined });
+    const core = serializeSaveCore(game);
     if (core === lastCoreRef.current) return;
     lastCoreRef.current = core;
     queueSave(text);
-    const t = setTimeout(() => void flushSave(), 900);
+    const t = setTimeout(() => void flushSave(), SERVER_SAVE_DEBOUNCE_MS);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [game, loaded]);
@@ -2703,8 +1825,8 @@ export function App() {
   useEffect(() => {
     const flush = () => {
       const g = gameRef.current;
-      if (g && JSON.stringify(g) !== lastSaved.current) {
-        const text = JSON.stringify(g);
+      if (g && serializeSaveState(g) !== lastSaved.current) {
+        const text = serializeSaveState(g);
         writeLocalBackup(text, true);
         queueSave(text);
       }
@@ -2734,7 +1856,7 @@ export function App() {
       if (valid.length > 0) setLastVerifiedAt(Date.now());
       const g = gameRef.current;
       if (g && newest?.status === "corrupt" && valid.length > 0) {
-        writeLocalBackup(JSON.stringify(g), true);
+        writeLocalBackup(serializeSaveState(g), true);
         if (!verifyNoticeShown.current) {
           verifyNoticeShown.current = true;
           setNotice("存檔連續驗證發現最新槽損毀，已經即刻用而家進度重寫新槽，進度冇唔見。");
@@ -2742,7 +1864,7 @@ export function App() {
       }
     };
     verify();
-    const t = window.setInterval(verify, 300_000); // 全槽校驗唔使每分鐘，寫入時已即刻校驗
+    const t = window.setInterval(verify, SAVE_VERIFY_INTERVAL_MS); // 全槽校驗唔使每分鐘，寫入時已即刻校驗
     return () => window.clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded]);
@@ -7418,20 +6540,12 @@ export function App() {
               queryClient.setQueryData(["save"], { state: null, updated_at: null });
               setGame(null);
               void enqueueSaveOp(async () => {
-                let lastError: unknown = null;
-                for (let attempt = 0; attempt < 3; attempt++) {
-                  try {
-                    await api.deleteSave({});
-                    return;
-                  } catch (e) {
-                    lastError = e;
-                    await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
-                  }
+                const deleted = await deleteServerSaveWithRetry(saveTransport);
+                if (!deleted) {
+                  setNotice(
+                    "本機進度已清，但 server 存檔刪除失敗：重新開 app 可能會讀返舊檔。網絡好返之後入存檔頁再刪一次，或者匯入新存檔覆蓋。",
+                  );
                 }
-                void lastError;
-                setNotice(
-                  "本機進度已清，但 server 存檔刪除失敗：重新開 app 可能會讀返舊檔。網絡好返之後入存檔頁再刪一次，或者匯入新存檔覆蓋。",
-                );
               });
             }}
           />
@@ -9924,7 +9038,7 @@ function SavePanel({
   const [trialBusy, setTrialBusy] = useState(false);
   const exportCode = useMemo(() => {
     try {
-      return `YXHK${CURRENT_SAVE_VERSION}.${btoa(unescape(encodeURIComponent(JSON.stringify(game))))}`;
+      return encodeExportCode(serializeSaveState(game), CURRENT_SAVE_VERSION);
     } catch {
       return "";
     }
@@ -9994,7 +9108,7 @@ function SavePanel({
                 }
               };
               try {
-                const server = await api.getSave({});
+                const server = await fetchServerSave(saveTransport);
                 if (!server.state) lines.push("Server 存檔：未有存檔（未登入或未同步）");
                 else describe("Server 存檔", tryOpenSaveTextDetailed(server.state));
               } catch {
@@ -10017,8 +9131,7 @@ function SavePanel({
                   });
               }
               try {
-                const raw = exportCode.replace(/^YXHK\d+\./, "");
-                describe("匯出碼", tryOpenSaveTextDetailed(decodeURIComponent(escape(atob(raw)))));
+                describe("匯出碼", tryOpenSaveTextDetailed(decodeExportCode(exportCode)));
               } catch {
                 lines.push("匯出碼：試開失敗 ✗");
               }
@@ -10101,10 +9214,7 @@ function SavePanel({
           type="button"
           onClick={() => {
             try {
-              const raw = code.trim().replace(/^YXHK\d+\./, "");
-              const opened = tryOpenSaveTextDetailed(
-                decodeURIComponent(escape(atob(raw))),
-              );
+              const opened = tryOpenSaveTextDetailed(decodeExportCode(code));
               if (!opened.ok) {
                 setMsg(opened.message);
                 return;

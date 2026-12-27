@@ -17,9 +17,19 @@
 //                    反射（PMREM），街道同戰鬥共用。
 //   game/Battle3D.tsx 渲染＋輸入：戰鬥 3D 舞台同走位。站位（zone）
 //                    經 onZone 回報俾 App，招式結算唔喺呢度。
-//   App.tsx          狀態機＋UI：GameState、戰鬥結算（applyAction /
-//                    applyEnemyCounter）、存檔三槽輪替＋校驗、
-//                    migrate() 遷移、分頁 UI。ATB 計時喺呢度，
+//   game/streetContent.ts 街道內容數據：錨點／電車分支／異變／
+//                    筆記碎片。純數據。
+//   game/save.ts     存檔模型＋遷移：GameState、新角色預設、
+//                    tryOpenSaveTextDetailed 試開＋ID 修復報告。
+//   game/saveGateway.ts 存檔單一出口：本機三槽／舊單槽／server
+//                    讀寫刪／匯出碼編解碼／操作串行鏈。App 唔准
+//                    直接掂 localStorage／server action／btoa。
+//   game/firstCase.ts 第一案垂直切片邏輯（節奏／獎勵／評價）。
+//   game/balance.ts  跨系統平衡數值常數集中地（調數只改呢度）。
+//   game/growth.ts   成長系統邏輯（四槽／配裝／天賦／清單）。
+//   game/mainlineB.ts 主線 B 事實推算（凍結中，唔加新章住）。
+//   App.tsx          狀態機＋UI：戰鬥結算（applyAction /
+//                    applyEnemyCounter）、分頁 UI。ATB 計時喺呢度，
 //                    但推進數學用本檔 advanceAtb()。
 //   server/actions.ts 存檔持久化：每位玩家一個 slot，存版本化
 //                    JSON 字串；伺服器唔識遊戲規則，只驗形狀。
@@ -28,8 +38,9 @@
 //   1. 所有計時用 delta-time（秒），唔准假設幀率／interval 精確。
 //      delta 一律經 clampDelta() 封頂，切後台返嚟唔會瞬移／
 //      俾怨靈即刻出手。
-//   2. 存檔讀入必經 tryOpenSaveText()（三種存檔：server／本機
-//      三槽／匯出碼共用入口）：未知 id 過濾、數值 clamp、未知
+//   2. 存檔讀入必經 game/save.ts tryOpenSaveTextDetailed()（三種
+//      存檔：server／本機三槽／匯出碼共用入口），存檔搬運必經
+//      game/saveGateway.ts 單一出口：未知 id 過濾、數值 clamp、未知
 //      欄位丟棄、跨欄位 id 一致性修復 + 報告。唔准直接 spread
 //      未驗證嘅存檔物件入狀態。內容 id 互相引用用
 //      contentIdIssues() 檢查（duplicateIds／missingRefs）。
