@@ -1,0 +1,8 @@
+{
+  "description": "香港怪談 RPG 成長遊戲，手機直版探索傳聞地點、職業技能樹、回合戰鬥同存檔。",
+  "entry": "client/dist/index.html",
+  "name": "夜巡香港",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "ye-xun-xiang-gang"
+}

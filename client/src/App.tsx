@@ -96,6 +96,9 @@ import { CASE_POS, COLLECTIBLES, PLAYER_START, SIDE_QUESTS, STREET_EVENTS, isCor
 import {
   applyMainlineBFact,
   MAINLINE_B_CH1,
+  MAINLINE_B_CH2,
+  mainlineBCh2Progress,
+  mainlineBCurrentChapter,
   mainlineBNextStepText,
   mainlineBNextTarget,
   mainlineBProgress,
@@ -4488,6 +4491,8 @@ export function App() {
   // 主線 B「失物與回聲」第一章：第一案結案後開放，玩家自己接；
   // 失物同回聲不分先後，α 筆記選收唔擋。狀態由事實推算。
   const mbProgress = mainlineBProgress(game.mainlineB, !firstCaseActive);
+  const mb2Progress = mainlineBCh2Progress(game.mainlineB, !firstCaseActive);
+  const mbChapter = mainlineBCurrentChapter(game.mainlineB);
   const mbTarget = mainlineBNextTarget(game.mainlineB, !firstCaseActive, game.pos);
   const mbTracked = trackMainlineB && mbTarget !== null && !firstCaseActive;
   const markers: WorldMarker[] = [
@@ -4597,9 +4602,9 @@ export function App() {
       kind: "collect" as const,
     }))),
     // 主線 B「失物與回聲」：招領板第一案結案後常駐（玩家自己
-    // 接，唔自動搶追蹤）；失物／回聲兩點接咗先出，邊樣先做
-    // 都得；交還完成後三點收起，唔留幽靈標記。
-    ...(firstCaseActive || mbProgress.state === "completed"
+    // 接，唔自動搶追蹤）；第一章失物／回聲、第二章三條線索
+    // 都係接咗先出、不分先後；兩章都完成先收起，唔留幽靈標記。
+    ...(firstCaseActive || mb2Progress.state === "completed"
       ? []
       : [
           {
@@ -4608,14 +4613,20 @@ export function App() {
             z: MAINLINE_B_CH1.board.z,
             color: "#ffd23c",
             label:
-              mbProgress.state === "ready-to-return"
-                ? "返失物招領板交還銅鎖匙（主線 B）"
-                : mbProgress.accepted
-                  ? "失物招領板（主線 B 進行中）"
-                  : "失物招領板：主線 B「失物與回聲」",
+              mbChapter === 2
+                ? mb2Progress.state === "ready-to-decide"
+                  ? "返招領板：寫名定留白（主線 B 第二章）"
+                  : mb2Progress.accepted
+                    ? `失物招領板（主線 B 第二章 ${mb2Progress.cluesDone}/3）`
+                    : "失物招領板：主線 B 第二章「未寫名嘅失物」"
+                : mbProgress.state === "ready-to-return"
+                  ? "返失物招領板交還銅鎖匙（主線 B）"
+                  : mbProgress.accepted
+                    ? "失物招領板（主線 B 進行中）"
+                    : "失物招領板：主線 B「失物與回聲」",
             kind: "main" as const,
           },
-          ...(mbProgress.accepted && !mbProgress.hasLost
+          ...(mbChapter === 1 && mbProgress.accepted && !mbProgress.hasLost
             ? [
                 {
                   id: "mainlineb:lost",
@@ -4627,7 +4638,7 @@ export function App() {
                 },
               ]
             : []),
-          ...(mbProgress.accepted && !mbProgress.hasEcho
+          ...(mbChapter === 1 && mbProgress.accepted && !mbProgress.hasEcho
             ? [
                 {
                   id: "mainlineb:echo",
@@ -4635,6 +4646,42 @@ export function App() {
                   z: MAINLINE_B_CH1.echo.z,
                   color: "#2ec4d8",
                   label: MAINLINE_B_CH1.echo.label,
+                  kind: "main" as const,
+                },
+              ]
+            : []),
+          ...(mbChapter === 2 && mb2Progress.accepted && !mb2Progress.hasTicket
+            ? [
+                {
+                  id: "mainlineb:ticket",
+                  x: MAINLINE_B_CH2.ticket.x,
+                  z: MAINLINE_B_CH2.ticket.z,
+                  color: "#ffb02e",
+                  label: MAINLINE_B_CH2.ticket.label,
+                  kind: "main" as const,
+                },
+              ]
+            : []),
+          ...(mbChapter === 2 && mb2Progress.accepted && !mb2Progress.hasAnnouncement
+            ? [
+                {
+                  id: "mainlineb:announcement",
+                  x: MAINLINE_B_CH2.announcement.x,
+                  z: MAINLINE_B_CH2.announcement.z,
+                  color: "#2ec4d8",
+                  label: MAINLINE_B_CH2.announcement.label,
+                  kind: "main" as const,
+                },
+              ]
+            : []),
+          ...(mbChapter === 2 && mb2Progress.accepted && !mb2Progress.hasWitness
+            ? [
+                {
+                  id: "mainlineb:witness",
+                  x: MAINLINE_B_CH2.witness.x,
+                  z: MAINLINE_B_CH2.witness.z,
+                  color: "#3ec98f",
+                  label: MAINLINE_B_CH2.witness.label,
                   kind: "main" as const,
                 },
               ]
@@ -4827,7 +4874,21 @@ export function App() {
     }
     if (markerId === "mainlineb:board") {
       const p = mainlineBProgress(game!.mainlineB, !firstCaseActive);
-      if (p.state === "locked" || p.state === "completed") return;
+      const p2 = mainlineBCh2Progress(game!.mainlineB, !firstCaseActive);
+      if (p.state === "locked" || p2.state === "completed") return;
+      if (mainlineBCurrentChapter(game!.mainlineB) === 2) {
+        setDialog({
+          title: MAINLINE_B_CH2.title,
+          body:
+            p2.state === "ready-to-decide"
+              ? "三條線索拼埋一齊：尾班車票冇寫站名，因為主人每晚都喺唔同站落車搵嘢；廣播多咗嗰站，係佢心入面嗰個站；牆腳舊爪印，係前任夜巡貓留低嘅——佢嗰陣冇幫呢件失物寫名。而家到你揀：寫低個名，等佢有個稱呼；定留白，等佢自己開口講。兩樣都唔會錯，唔會鎖死之後嘅路。"
+              : p2.accepted
+                ? `未寫名嘅啟事仲喺度，上面得一個空格。${mainlineBNextStepText(game!.mainlineB, !firstCaseActive)}`
+                : "銅鎖匙嗰張啟事下面，多咗一張新嘅：成張紙得一個空格，冇寫失物係乜，冇寫主人係邊個。空格下面一行細字：「我唔記得自己叫乜。邊個執到我，唔好幫我作名住——先聽我講完。」字跡同第一章嗰張，一模一樣。",
+          mainlineBBoard: true,
+        });
+        return;
+      }
       const alphaNote =
         game!.noteFragments.length >= NOTE_FRAGMENTS.length
           ? "你拼齊嘅夜巡筆記入面，前任黑貓寫過：「每件失物都等緊一個人返嚟拎。」呢張啟事，正正就係嗰種失物。"
@@ -4870,6 +4931,47 @@ export function App() {
       });
       return;
     }
+    if (
+      markerId === "mainlineb:ticket" ||
+      markerId === "mainlineb:announcement" ||
+      markerId === "mainlineb:witness"
+    ) {
+      const clue =
+        markerId === "mainlineb:ticket"
+          ? {
+              fact: "mb2-ticket" as MainlineBFact,
+              title: "失物 — 長櫈底嘅尾班車票",
+              body: "長櫈底壓住一張尾班車票，站名嗰格係空嘅，日期嗰格都係空嘅，得票尾有一行細字：「唔好追尾燈。記低個名，聽晚去站牌等。」同筆記第五頁寫嘅一模一樣。你用爪勾起張票，票身暖暖地，好似啱啱有人坐過。",
+            }
+          : markerId === "mainlineb:announcement"
+            ? {
+                fact: "mb2-announcement" as MainlineBFact,
+                title: "回聲 — 多咗一站嘅廣播",
+                body: "霧入面冇車，但廣播準時響起：「下一站——」跟住停咗好耐，先細細聲補多個站名，係地圖上面冇嘅站。廣播完，霧入面有人輕輕講：「嗰度就係我落車嘅地方。」你冇應，企定聽完，霧散咗少少。",
+              }
+            : {
+                fact: "mb2-witness" as MainlineBFact,
+                title: "見證 — 牆腳嘅舊爪印",
+                body: "牆腳有一排舊爪印，由招領板方向一路行到呢度，停喺一張褪色海報下面。海報寫住「失物招領」四個字，下面個空格俾雨淋到化晒。爪印旁邊刻咗一行字：「佢未講完，我唔寫名。——前任夜巡」原來唔寫名，係一種等法。",
+              };
+      const applied = applyMainlineBFact(game!.mainlineB, clue.fact);
+      if (!applied.added) return; // 已查過，獎勵唔重派
+      const reward = MAINLINE_B_CH2.rewards.clue;
+      const result = grantAction(game!, reward.xp, reward.coins, clue.title);
+      const p2 = mainlineBCh2Progress(applied.facts, !firstCaseActive);
+      setGame({ ...result.data, mainlineB: applied.facts });
+      setDialog({
+        title: `${clue.title}（線索 ${p2.cluesDone}/3）`,
+        body:
+          clue.body +
+          `【即時獎勵】${actionEffectsText(result.effects)}，已入袋。【下一步】${mainlineBNextStepText(applied.facts, !firstCaseActive)}`,
+        actionLabel:
+          p2.state === "ready-to-decide"
+            ? "三條線索齊晒，返招領板二選一"
+            : "記低線索，去查下一條",
+      });
+      return;
+    }
     if (markerId.startsWith("quest:")) {
       const q = SIDE_QUESTS.find((x) => x.id === markerId.slice(6));
       if (!q) return;
@@ -4880,8 +4982,68 @@ export function App() {
   // 主線 B 招領板選擇：接任務／唔理住（延後唔懲罰）／交還。
   // 全部經 applyMainlineBFact 寫事實，冪等防重派；接咗先開追蹤，
   // 唔自動搶導航——追唔追蹤永遠係玩家自己揀。
-  function chooseMainlineB(action: "accept" | "defer" | "return") {
+  function chooseMainlineB(
+    action:
+      | "accept"
+      | "defer"
+      | "return"
+      | "accept2"
+      | "defer2"
+      | "named"
+      | "unnamed",
+  ) {
     if (!guardAction()) return;
+    if (action === "defer2") {
+      const applied = applyMainlineBFact(game!.mainlineB, "mb2-deferred");
+      if (applied.added) setGame({ ...game!, mainlineB: applied.facts });
+      setDialog({
+        title: MAINLINE_B_CH2.title,
+        body: "你冇掂張空白啟事。未寫名嘅失物等得耐唔怕，最怕有人亂幫佢作名——而家至少有你記得個空格喺邊。隨時返嚟接第二章都得，唔會消失，唔扣任何嘢。",
+        actionLabel: "繼續夜巡，遲啲再嚟",
+      });
+      return;
+    }
+    if (action === "accept2") {
+      const applied = applyMainlineBFact(game!.mainlineB, "mb2-accepted");
+      if (applied.added) setGame({ ...game!, mainlineB: applied.facts });
+      setTrackMainlineB(true);
+      setDialog({
+        title: MAINLINE_B_CH2.title,
+        body: `你喺空格下面留低一個爪印：呢件失物，有人聽緊。${mainlineBNextStepText(applied.facts, !firstCaseActive)}橙金帶而家跟主線 B 第二章行；想改返跟案件，去「任務」頁撳「改追蹤案件」就得。`,
+        actionLabel: "跟橙金帶去查三條線索",
+      });
+      return;
+    }
+    if (action === "named" || action === "unnamed") {
+      const p2 = mainlineBCh2Progress(game!.mainlineB, !firstCaseActive);
+      if (p2.state !== "ready-to-decide") return;
+      const fact: MainlineBFact =
+        action === "named" ? "mb2-named" : "mb2-unnamed";
+      const applied = applyMainlineBFact(game!.mainlineB, fact);
+      if (!applied.added) return;
+      const reward =
+        action === "named"
+          ? MAINLINE_B_CH2.rewards.named
+          : MAINLINE_B_CH2.rewards.unnamed;
+      const result = grantAction(
+        game!,
+        reward.xp,
+        reward.coins,
+        action === "named" ? "幫失物寫名" : "留白等失物自己講",
+      );
+      setGame({ ...result.data, mainlineB: applied.facts });
+      setTrackMainlineB(false);
+      setDialog({
+        title: "主線 B · 第二章完成「未寫名嘅失物」",
+        body:
+          (action === "named"
+            ? "你喺空格上面慢慢寫低：「等尾班車嘅人。」寫完嗰刻，遠處廣播響起，今次冇多一站，尾班車準時入站，車門開咗一陣，又閂返。招領板下面多咗一行字：「有名字，就有人叫得返我。多謝。」"
+            : "你冇寫名，淨係喺空格下面留低爪印，寫咗一句：「我聽緊，你慢慢講。」嗰晚廣播多咗嗰站，站名比之前清楚咗少少，好似有人試緊開口。招領板下面多咗一行字：「唔作名，先係記得我。多謝你等。」") +
+          `【章節獎勵】${actionEffectsText(result.effects)}，已入袋。呢個選擇只會記低，唔會鎖死之後嘅結局方向。橙金帶改返跟案件主線行。`,
+        actionLabel: "收好爪印，繼續夜巡",
+      });
+      return;
+    }
     if (action === "defer") {
       const applied = applyMainlineBFact(game!.mainlineB, "mb1-deferred");
       if (applied.added) setGame({ ...game!, mainlineB: applied.facts });
@@ -4916,7 +5078,7 @@ export function App() {
     setDialog({
       title: "主線 B · 第一章完成「失物與回聲」",
       body:
-        "你將銅鎖匙掛返招領板，喺啟事下面寫低主人把聲等緊嘅說話：「我返嚟喇。」嗰晚街口冇再重播。主人冇出現，鎖匙第二朝唔見咗，板上面多咗一行新字：「多謝你記得。仲有一件失物，未寫名——下一章先講。」" +
+        "你將銅鎖匙掛返招領板，喺啟事下面寫低主人把聲等緊嘅說話：「我返嚟喇。」嗰晚街口冇再重播。主人冇出現，鎖匙第二朝唔見咗，板上面多咗一行新字：「多謝你記得。仲有一件失物，未寫名。」下面貼住一張新啟事，成張得一個空格——第二章，而家就可以接。" +
         `【章節獎勵】${actionEffectsText(result.effects)}，已入袋。橙金帶改返跟案件主線行。`,
       actionLabel: "收好爪印，繼續夜巡",
     });
@@ -5071,7 +5233,9 @@ export function App() {
   const trackerTitle = firstCaseStage
     ? `第一案 第${["一", "二", "三", "四", "五"][firstCaseStage.index]}段「${FIRST_CASE_SLICE.stages[firstCaseStage.index]?.label}」${firstCaseStage.index + 1}/5`
     : mbTracked
-      ? `${MAINLINE_B_CH1.title} ${mbProgress.stepsDone}/3`
+      ? mbChapter === 2
+        ? `${MAINLINE_B_CH2.title} ${mb2Progress.cluesDone}/3`
+        : `${MAINLINE_B_CH1.title} ${mbProgress.stepsDone}/3`
       : mainLoc
         ? `調查「${mainLoc.name}」`
         : game.altNight
@@ -5092,7 +5256,9 @@ export function App() {
         ? `下一步：跟金光柱去${CASE_POS[mainLoc.id]?.label ?? mainLoc.district}，近到撳「調查」開卷宗`
         : "下一步：自由夜巡，或者去茶餐廳睇案件牆";
   const trackerDesc = mbTracked
-    ? `${mainlineBNextStepText(game.mainlineB, !firstCaseActive)}${trackerNext}。失物 ${mbProgress.hasLost ? "✓" : "○"} · 回聲 ${mbProgress.hasEcho ? "✓" : "○"} · 交還 ${mbProgress.returned ? "✓" : "○"}；筆記碎片 ${game.noteFragments.length}/${NOTE_FRAGMENTS.length} 頁係選收，唔擋呢章。想改返跟案件，去「任務」頁切換追蹤。`
+    ? mbChapter === 2
+      ? `${mainlineBNextStepText(game.mainlineB, !firstCaseActive)}${trackerNext}。車票 ${mb2Progress.hasTicket ? "✓" : "○"} · 廣播 ${mb2Progress.hasAnnouncement ? "✓" : "○"} · 爪印 ${mb2Progress.hasWitness ? "✓" : "○"}；三條線索不分先後，齊晒先二選一。想改返跟案件，去「任務」頁切換追蹤。`
+      : `${mainlineBNextStepText(game.mainlineB, !firstCaseActive)}${trackerNext}。失物 ${mbProgress.hasLost ? "✓" : "○"} · 回聲 ${mbProgress.hasEcho ? "✓" : "○"} · 交還 ${mbProgress.returned ? "✓" : "○"}；筆記碎片 ${game.noteFragments.length}/${NOTE_FRAGMENTS.length} 頁係選收，唔擋呢章。想改返跟案件，去「任務」頁切換追蹤。`
     : mainLoc
       ? mainLoc.id === "namkoo" && !game.keyChoices["kc-namkoo"]
       ? "跟金光柱去南固臺卷宗——第一關鍵抉擇喺嗰度，諗清楚先揀。"
@@ -5436,64 +5602,149 @@ export function App() {
             </div>
             <div className="glass glass-pink clip-corner p-4">
               <h2 className="font-serif text-xl font-black">
-                <span className="neon-pink-text">{MAINLINE_B_CH1.title}</span>
+                <span className="neon-pink-text">
+                  {mbChapter === 2 ? MAINLINE_B_CH2.title : MAINLINE_B_CH1.title}
+                </span>
                 <span className="ml-2 text-sm font-normal text-white/60">
                   {mbProgress.state === "locked"
                     ? "第一案結案後開放"
-                    : mbProgress.state === "completed"
-                      ? "第一章完成 ✓"
-                      : mbProgress.state === "ready-to-return"
-                        ? "可以交還"
-                        : mbProgress.accepted
-                          ? `進行中 ${mbProgress.stepsDone}/3`
-                          : mbProgress.state === "deferred"
-                            ? "已延後，隨時可接"
-                            : "可接 · 自己決定"}
+                    : mb2Progress.state === "completed"
+                      ? "兩章完成 ✓"
+                      : mbChapter === 2
+                        ? mb2Progress.state === "ready-to-decide"
+                          ? "可以二選一"
+                          : mb2Progress.accepted
+                            ? `進行中 ${mb2Progress.cluesDone}/3`
+                            : mb2Progress.state === "deferred"
+                              ? "已延後，隨時可接"
+                              : "第二章可接 · 自己決定"
+                        : mbProgress.state === "ready-to-return"
+                          ? "可以交還"
+                          : mbProgress.accepted
+                            ? `進行中 ${mbProgress.stepsDone}/3`
+                            : mbProgress.state === "deferred"
+                              ? "已延後，隨時可接"
+                              : "可接 · 自己決定"}
                 </span>
               </h2>
-              <p className="mt-1.5 text-sm leading-relaxed text-[var(--dim)]">
-                失物招領板上面一張冇日期嘅啟事：一把刻住「返嚟」嘅銅鎖匙，同一個每晚喺街口重播嘅聲音。
-                失物同回聲不分先後，齊晒先交還；夜巡筆記碎片（{game.noteFragments.length}/{NOTE_FRAGMENTS.length} 頁）係選收伏筆，唔集齊都做得，唔擋主線。
+              <div
+                className="mt-2 flex gap-1.5"
+                role="img"
+                aria-label={`主線 B 進度：第一章${mbProgress.returned ? "完成" : "未完成"}，第二章線索 ${mb2Progress.cluesDone}/3${mb2Progress.ending ? "，已完成" : ""}`}
+              >
+                {[0, 1, 2].map((i) => (
+                  <span
+                    key={`ch1-${i}`}
+                    aria-hidden
+                    className="h-2 flex-1 rounded-full"
+                    style={{
+                      background:
+                        mbProgress.stepsDone > i
+                          ? "#f2506e"
+                          : "rgba(107,66,38,.25)",
+                    }}
+                  />
+                ))}
+                {[0, 1, 2].map((i) => (
+                  <span
+                    key={`ch2-${i}`}
+                    aria-hidden
+                    className="h-2 flex-1 rounded-full"
+                    style={{
+                      background:
+                        mb2Progress.cluesDone > i
+                          ? "#2ec4d8"
+                          : "rgba(107,66,38,.25)",
+                    }}
+                  />
+                ))}
+              </div>
+              <p className="mt-1 text-xs font-bold text-white/60">
+                第一章「失物與回聲」{mbProgress.returned ? "✓" : `${mbProgress.stepsDone}/3`}
+                {" · "}第二章「未寫名嘅失物」
+                {mb2Progress.ending
+                  ? mb2Progress.ending === "named"
+                    ? "✓ 已寫名"
+                    : "✓ 已留白"
+                  : mbChapter === 2
+                    ? `${mb2Progress.cluesDone}/3`
+                    : "未開"}
               </p>
-              <ul className="mt-2.5 space-y-1 text-sm">
-                <li className={mbProgress.accepted ? "text-[#3ec98f]" : "text-white/80"}>
-                  {mbProgress.accepted ? "✓" : "○"} 喺失物招領板接任務（{MAINLINE_B_CH1.board.hint}）
-                </li>
-                <li className={mbProgress.hasLost ? "text-[#3ec98f]" : "text-white/80"}>
-                  {mbProgress.hasLost ? "✓" : "○"} 搵返銅鎖匙（{MAINLINE_B_CH1.lost.hint}）
-                </li>
-                <li className={mbProgress.hasEcho ? "text-[#3ec98f]" : "text-white/80"}>
-                  {mbProgress.hasEcho ? "✓" : "○"} 聽清街口回聲（{MAINLINE_B_CH1.echo.hint}）
-                </li>
-                <li className={mbProgress.returned ? "text-[#3ec98f]" : "text-white/80"}>
-                  {mbProgress.returned ? "✓" : "○"} 返招領板交還，寫低主人等緊嘅說話
-                </li>
-              </ul>
+              {mbChapter === 1 ? (
+                <>
+                  <p className="mt-1.5 text-sm leading-relaxed text-[var(--dim)]">
+                    失物招領板上面一張冇日期嘅啟事：一把刻住「返嚟」嘅銅鎖匙，同一個每晚喺街口重播嘅聲音。
+                    失物同回聲不分先後，齊晒先交還；夜巡筆記碎片（{game.noteFragments.length}/{NOTE_FRAGMENTS.length} 頁）係選收伏筆，唔集齊都做得，唔擋主線。
+                  </p>
+                  <ul className="mt-2.5 space-y-1 text-sm">
+                    <li className={mbProgress.accepted ? "text-[#3ec98f]" : "text-white/80"}>
+                      {mbProgress.accepted ? "✓" : "○"} 喺失物招領板接任務（{MAINLINE_B_CH1.board.hint}）
+                    </li>
+                    <li className={mbProgress.hasLost ? "text-[#3ec98f]" : "text-white/80"}>
+                      {mbProgress.hasLost ? "✓" : "○"} 搵返銅鎖匙（{MAINLINE_B_CH1.lost.hint}）
+                    </li>
+                    <li className={mbProgress.hasEcho ? "text-[#3ec98f]" : "text-white/80"}>
+                      {mbProgress.hasEcho ? "✓" : "○"} 聽清街口回聲（{MAINLINE_B_CH1.echo.hint}）
+                    </li>
+                    <li className={mbProgress.returned ? "text-[#3ec98f]" : "text-white/80"}>
+                      {mbProgress.returned ? "✓" : "○"} 返招領板交還，寫低主人等緊嘅說話
+                    </li>
+                  </ul>
+                </>
+              ) : (
+                <>
+                  <p className="mt-1.5 text-sm leading-relaxed text-[var(--dim)]">
+                    第一章完成，招領板多咗一張得一個空格嘅啟事：一件未寫名嘅失物，唔好幫佢作名住，先聽佢講完。
+                    三條線索不分先後，齊晒返招領板二選一——寫名定留白，兩樣都完成，唔鎖結局。
+                  </p>
+                  <ul className="mt-2.5 space-y-1 text-sm">
+                    <li className={mb2Progress.accepted ? "text-[#3ec98f]" : "text-white/80"}>
+                      {mb2Progress.accepted ? "✓" : "○"} 喺失物招領板接第二章（{MAINLINE_B_CH2.board.hint}）
+                    </li>
+                    <li className={mb2Progress.hasTicket ? "text-[#3ec98f]" : "text-white/80"}>
+                      {mb2Progress.hasTicket ? "✓" : "○"} 搵尾班車票（{MAINLINE_B_CH2.ticket.hint}）
+                    </li>
+                    <li className={mb2Progress.hasAnnouncement ? "text-[#3ec98f]" : "text-white/80"}>
+                      {mb2Progress.hasAnnouncement ? "✓" : "○"} 聽多咗一站嘅廣播（{MAINLINE_B_CH2.announcement.hint}）
+                    </li>
+                    <li className={mb2Progress.hasWitness ? "text-[#3ec98f]" : "text-white/80"}>
+                      {mb2Progress.hasWitness ? "✓" : "○"} 查牆腳舊爪印（{MAINLINE_B_CH2.witness.hint}）
+                    </li>
+                    <li className={mb2Progress.ending ? "text-[#3ec98f]" : "text-white/80"}>
+                      {mb2Progress.ending
+                        ? mb2Progress.ending === "named"
+                          ? "✓ 已幫佢寫名：「等尾班車嘅人」"
+                          : "✓ 已留白，等佢自己講"
+                        : "○ 返招領板二選一：寫名定留白"}
+                    </li>
+                  </ul>
+                </>
+              )}
               <p className="mt-2 text-sm font-bold">
                 下一步：{mainlineBNextStepText(game.mainlineB, !firstCaseActive)}
               </p>
-              {mbProgress.state !== "locked" && mbProgress.state !== "completed" && (
-                <button
-                  type="button"
-                  aria-pressed={mbTracked}
-                  onClick={() => {
-                    setTrackMainlineB(!trackMainlineB);
-                    if (!trackMainlineB) setTab("world");
-                  }}
-                  className={`${mbTracked ? "btn-ghost" : "btn-neon"} clip-corner mt-3 min-h-12 w-full px-4`}
-                >
-                  {mbTracked
-                    ? "改追蹤案件（橙金帶跟返主線案件）"
-                    : mbProgress.accepted
-                      ? "追蹤主線 B，去探索跟橙金帶行"
-                      : "追蹤失物招領板，去探索接任務"}
-                </button>
-              )}
-              {mbProgress.state === "completed" && (
-                <p className="mt-2 text-xs font-bold text-white/60">
-                  招領板上面仲有一件未寫名嘅失物——第二章未開，唔使而家揀結局方向。
-                </p>
-              )}
+              {mbProgress.state !== "locked" &&
+                mb2Progress.state !== "completed" && (
+                  <button
+                    type="button"
+                    aria-pressed={mbTracked}
+                    onClick={() => {
+                      setTrackMainlineB(!trackMainlineB);
+                      if (!trackMainlineB) setTab("world");
+                    }}
+                    className={`${mbTracked ? "btn-ghost" : "btn-neon"} clip-corner mt-3 min-h-12 w-full px-4`}
+                  >
+                    {mbTracked
+                      ? "改追蹤案件（橙金帶跟返主線案件）"
+                      : mbChapter === 2
+                        ? mb2Progress.accepted
+                          ? "追蹤主線 B 第二章，去探索跟橙金帶行"
+                          : "追蹤失物招領板，去探索接第二章"
+                        : mbProgress.accepted
+                          ? "追蹤主線 B，去探索跟橙金帶行"
+                          : "追蹤失物招領板，去探索接任務"}
+                  </button>
+                )}
             </div>
             <div>
               <h2 className="font-serif text-xl font-black"><span className="neon-cyan-text">精選回扣支線</span><span className="ml-2 text-sm font-normal text-white/60">約 8 條線・質素優先</span></h2>
@@ -7699,35 +7950,80 @@ export function App() {
               </div>
             ) : dialog.mainlineBBoard ? (
               <div className="mt-4 space-y-2">
-                <p className="rounded-lg border border-[#ffd23c]/45 bg-[#ffd23c]/10 px-3 py-2 text-sm font-bold text-[#ffe9a3]">
-                  失物 {mbProgress.hasLost ? "✓ 銅鎖匙已攞" : "○ 未搵"} · 回聲 {mbProgress.hasEcho ? "✓ 已聽清" : "○ 未聽"} · 交還 {mbProgress.returned ? "✓" : "○ 未交還"}
-                  <span className="block text-xs font-normal opacity-90">
-                    兩樣不分先後，齊晒先交還；筆記碎片 {game.noteFragments.length}/{NOTE_FRAGMENTS.length} 頁選收，唔擋主線。
-                  </span>
-                </p>
-                {mbProgress.state === "ready-to-return" ? (
-                  <button type="button" onClick={() => chooseMainlineB("return")} className="btn-neon pulse-glow clip-corner min-h-12 w-full px-4 text-left">
-                    交還銅鎖匙，寫低主人等緊嘅說話
-                  </button>
-                ) : mbProgress.accepted ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTrackMainlineB(true);
-                      setDialog(null);
-                    }}
-                    className="btn-neon clip-corner min-h-12 w-full px-4 text-left"
-                  >
-                    追蹤主線 B，跟橙金帶去下一個目標
-                  </button>
+                {mbChapter === 2 ? (
+                  <>
+                    <p className="rounded-lg border border-[#ffd23c]/45 bg-[#ffd23c]/10 px-3 py-2 text-sm font-bold text-[#ffe9a3]">
+                      車票 {mb2Progress.hasTicket ? "✓ 已搵" : "○ 未搵"} · 廣播 {mb2Progress.hasAnnouncement ? "✓ 已聽" : "○ 未聽"} · 爪印 {mb2Progress.hasWitness ? "✓ 已查" : "○ 未查"}
+                      <span className="block text-xs font-normal opacity-90">
+                        三條線索不分先後，齊晒先二選一；寫名同留白獎勵等值，唔鎖結局。
+                      </span>
+                    </p>
+                    {mb2Progress.state === "ready-to-decide" ? (
+                      <>
+                        <button type="button" onClick={() => chooseMainlineB("named")} className="btn-neon pulse-glow clip-corner min-h-12 w-full px-4 text-left">
+                          幫佢寫名：「等尾班車嘅人」
+                          <span className="block text-xs font-bold opacity-90">獎勵 經驗 {MAINLINE_B_CH2.rewards.named.xp} · 夜巡幣 {MAINLINE_B_CH2.rewards.named.coins}</span>
+                        </button>
+                        <button type="button" onClick={() => chooseMainlineB("unnamed")} className="btn-cyan clip-corner min-h-12 w-full px-4 text-left">
+                          留白，寫「我聽緊，你慢慢講」
+                          <span className="block text-xs font-bold opacity-90">獎勵 經驗 {MAINLINE_B_CH2.rewards.unnamed.xp} · 夜巡幣 {MAINLINE_B_CH2.rewards.unnamed.coins}</span>
+                        </button>
+                      </>
+                    ) : mb2Progress.accepted ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTrackMainlineB(true);
+                          setDialog(null);
+                        }}
+                        className="btn-neon clip-corner min-h-12 w-full px-4 text-left"
+                      >
+                        追蹤主線 B 第二章，跟橙金帶去下一條線索
+                      </button>
+                    ) : (
+                      <>
+                        <button type="button" onClick={() => chooseMainlineB("accept2")} className="btn-neon clip-corner min-h-12 w-full px-4 text-left">
+                          接下第二章：聽未寫名嘅失物講完
+                        </button>
+                        <button type="button" onClick={() => chooseMainlineB("defer2")} className="btn-ghost min-h-11 w-full rounded-xl px-4">
+                          唔理住，記低位置遲啲再嚟
+                        </button>
+                      </>
+                    )}
+                  </>
                 ) : (
                   <>
-                    <button type="button" onClick={() => chooseMainlineB("accept")} className="btn-neon clip-corner min-h-12 w-full px-4 text-left">
-                      接下主線 B：幫失物記住等緊邊個
-                    </button>
-                    <button type="button" onClick={() => chooseMainlineB("defer")} className="btn-ghost min-h-11 w-full rounded-xl px-4">
-                      唔理住，記低位置遲啲再嚟
-                    </button>
+                    <p className="rounded-lg border border-[#ffd23c]/45 bg-[#ffd23c]/10 px-3 py-2 text-sm font-bold text-[#ffe9a3]">
+                      失物 {mbProgress.hasLost ? "✓ 銅鎖匙已攞" : "○ 未搵"} · 回聲 {mbProgress.hasEcho ? "✓ 已聽清" : "○ 未聽"} · 交還 {mbProgress.returned ? "✓" : "○ 未交還"}
+                      <span className="block text-xs font-normal opacity-90">
+                        兩樣不分先後，齊晒先交還；筆記碎片 {game.noteFragments.length}/{NOTE_FRAGMENTS.length} 頁選收，唔擋主線。
+                      </span>
+                    </p>
+                    {mbProgress.state === "ready-to-return" ? (
+                      <button type="button" onClick={() => chooseMainlineB("return")} className="btn-neon pulse-glow clip-corner min-h-12 w-full px-4 text-left">
+                        交還銅鎖匙，寫低主人等緊嘅說話
+                      </button>
+                    ) : mbProgress.accepted ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTrackMainlineB(true);
+                          setDialog(null);
+                        }}
+                        className="btn-neon clip-corner min-h-12 w-full px-4 text-left"
+                      >
+                        追蹤主線 B，跟橙金帶去下一個目標
+                      </button>
+                    ) : (
+                      <>
+                        <button type="button" onClick={() => chooseMainlineB("accept")} className="btn-neon clip-corner min-h-12 w-full px-4 text-left">
+                          接下主線 B：幫失物記住等緊邊個
+                        </button>
+                        <button type="button" onClick={() => chooseMainlineB("defer")} className="btn-ghost min-h-11 w-full rounded-xl px-4">
+                          唔理住，記低位置遲啲再嚟
+                        </button>
+                      </>
+                    )}
                   </>
                 )}
                 <button type="button" onClick={() => setDialog(null)} className="btn-ghost min-h-11 w-full rounded-xl px-4">

@@ -47,6 +47,10 @@ import {
 import {
   applyMainlineBFact,
   MAINLINE_B_CH1,
+  MAINLINE_B_CH2,
+  mainlineBCh2NextTarget,
+  mainlineBCh2Progress,
+  mainlineBCurrentChapter,
   mainlineBNextTarget,
   mainlineBProgress,
   normalizeMainlineBFacts,
@@ -600,9 +604,10 @@ function makeRng(seed: number) {
   );
   check(
     G,
-    "齊晒導航返招領板、完成後冇目標",
+    "齊晒導航返招領板、第一章完成後導航去第二章招領板",
     mainlineBNextTarget(lostFirst, true, atBoard)?.id === "board" &&
-      mainlineBNextTarget([...lostFirst, "mb1-returned"], true, atBoard) === null,
+      mainlineBNextTarget([...lostFirst, "mb1-returned"], true, atBoard)?.id ===
+        "board",
   );
   // 座標唔搶掣：三點互相 >10 米，同支線／案件／筆記 >4.5 米
   // （支線座標由 quests.ts 讀，同 α 嗰段同一方法）
@@ -644,7 +649,82 @@ function makeRng(seed: number) {
       appSrc.includes("chooseMainlineB") &&
       appSrc.includes("追蹤主線 B"),
   );
-  check(G, "更新日誌版本已更新", changelogSrc.includes('GAME_VERSION = "v0.9.8"'));
+  check(G, "更新日誌版本已更新", changelogSrc.includes('GAME_VERSION = "v0.9.9"'));
+
+  // ---- 第二章「未寫名嘅失物」----
+  const ch1Done = ["mb1-accepted", "mb1-lost-key", "mb1-echo-voice", "mb1-returned"];
+  const run2 = (facts: string[]) => mainlineBCh2Progress(facts, true).state;
+  check(G, "第二章第一章未完成鎖住", run2([]) === "locked" && mainlineBCurrentChapter([]) === 1);
+  check(G, "第一章完成第二章可接", run2(ch1Done) === "available" && mainlineBCurrentChapter(ch1Done) === 2);
+  check(G, "第二章延後唔消失", run2([...ch1Done, "mb2-deferred"]) === "deferred");
+  check(
+    G,
+    "第二章延後再接行得通",
+    run2(applyMainlineBFact([...ch1Done, "mb2-deferred"], "mb2-accepted").facts) === "in-progress",
+  );
+  // 三條線索六種次序都去到可二選一
+  const clues = ["mb2-ticket", "mb2-announcement", "mb2-witness"];
+  const perms = [
+    [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0],
+  ];
+  check(
+    G,
+    "三條線索六種次序都可二選一",
+    perms.every(
+      (perm) =>
+        run2([...ch1Done, "mb2-accepted", ...perm.map((i) => clues[i]!)]) ===
+        "ready-to-decide",
+    ),
+  );
+  const ready = [...ch1Done, "mb2-accepted", ...clues];
+  check(G, "寫名完成第二章", run2([...ready, "mb2-named"]) === "completed" &&
+    mainlineBCh2Progress([...ready, "mb2-named"], true).ending === "named");
+  check(G, "留白完成第二章", run2([...ready, "mb2-unnamed"]) === "completed" &&
+    mainlineBCh2Progress([...ready, "mb2-unnamed"], true).ending === "unnamed");
+  check(
+    G,
+    "寫名留白同時成立壞檔修復保留寫名",
+    normalizeMainlineBFacts([...ready, "mb2-named", "mb2-unnamed"]).includes("mb2-named") &&
+      !normalizeMainlineBFacts([...ready, "mb2-named", "mb2-unnamed"]).includes("mb2-unnamed"),
+  );
+  check(G, "只有第二章結尾記錄都推算到完成", run2(["mb2-unnamed"]) === "completed");
+  const cOnce = applyMainlineBFact(ready, "mb2-named");
+  const cTwice = applyMainlineBFact(cOnce.facts, "mb2-named");
+  check(G, "第二章事實冪等、獎勵唔重派", cOnce.added && !cTwice.added);
+  check(
+    G,
+    "第二章導航：未接指招領板、進行中指近線索、完成冇目標",
+    mainlineBCh2NextTarget(ch1Done, true, atBoard)?.id === "board" &&
+      mainlineBCh2NextTarget([...ch1Done, "mb2-accepted"], true, {
+        x: MAINLINE_B_CH2.ticket.x,
+        z: MAINLINE_B_CH2.ticket.z + 3,
+      })?.id === "ticket" &&
+      mainlineBCh2NextTarget([...ready, "mb2-named"], true, atBoard) === null &&
+      mainlineBNextTarget([...ready, "mb2-named"], true, atBoard) === null,
+  );
+  const pts2 = [MAINLINE_B_CH2.ticket, MAINLINE_B_CH2.announcement, MAINLINE_B_CH2.witness];
+  const tooClose2 = pts2.filter(
+    (pt) =>
+      questPos.some((q) => Math.hypot(pt.x - q.x, pt.z - q.z) <= 4.5) ||
+      casePos.some((q) => Math.hypot(pt.x - q.x, pt.z - q.z) <= 4.5) ||
+      pts.some((q) => Math.hypot(pt.x - q.x, pt.z - q.z) <= 10),
+  );
+  check(
+    G,
+    "第二章線索座標唔貼支線／案件／第一章點",
+    tooClose2.length === 0,
+    tooClose2.map((pt) => pt.id).join("、"),
+  );
+  check(
+    G,
+    "App 第二章接駁齊（標記／二選一／任務卡）",
+    appSrc.includes("mainlineb:ticket") &&
+      appSrc.includes("mainlineb:announcement") &&
+      appSrc.includes("mainlineb:witness") &&
+      appSrc.includes('chooseMainlineB("named")') &&
+      appSrc.includes('chooseMainlineB("unnamed")') &&
+      appSrc.includes("MAINLINE_B_CH2.title"),
+  );
 }
 
 // ============================================================
