@@ -1,0 +1,307 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px; --text-xs--line-height: 16px;
+  --text-sm: 14px; --text-sm--line-height: 20px;
+  --text-base: 16px; --text-base--line-height: 24px;
+  --text-lg: 18px; --text-lg--line-height: 28px;
+  --text-xl: 20px; --text-xl--line-height: 28px;
+  --text-2xl: 24px; --text-2xl--line-height: 32px;
+  --text-3xl: 30px; --text-3xl--line-height: 36px;
+  --text-4xl: 36px; --text-4xl--line-height: 40px;
+  --text-5xl: 48px; --text-5xl--line-height: 52px;
+}
+
+/* 夜巡香港 — 貼紙繪本 × low-poly diorama：
+   深藍夜空底 / 奶油卡 + 啡粗邊圓角 / 暖黃街燈 / 霓虹只做點綴。
+   遊戲永遠係夜晚，light/dark 同一套夜色。 */
+:root {
+  color-scheme: dark;
+  --bg: #16264d;
+  --surface: #fff6e3;
+  --text: #fff6e3;
+  --dim: #b9c6e8;
+  --border: #6b4226;
+  --accent: #ff7a59;
+  --on-accent: #ffffff;
+  --radius: 20px;
+  --ink: #4a2c1a;
+  --ink-dim: #8a6a52;
+  --cream: #fff6e3;
+  --brown: #6b4226;
+  --neon-pink: #ff5c8a;
+  --neon-cyan: #2ec4d8;
+  --neon-purple: #9a6ae0;
+  --neon-amber: #f2b83c;
+  --neon-green: #3ec98f;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+  /* 鍵盤玩家（桌面 WASD + Tab 揀掣）要睇到焦點喺邊：
+     暖金粗框 + 啡外圈，深藍底同奶油卡上面都分得出 */
+  :focus-visible {
+    outline: 3px solid #f2b83c;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 5px rgba(107, 66, 38, 0.85);
+  }
+  body {
+    background:
+      radial-gradient(110% 55% at 85% -10%, rgba(255,184,77,.20), transparent 55%),
+      radial-gradient(100% 50% at 5% 0%, rgba(46,196,216,.14), transparent 55%),
+      radial-gradient(90% 50% at 50% 115%, rgba(255,92,138,.12), transparent 60%),
+      linear-gradient(180deg, #1b3260 0%, #16264d 45%, #101e3e 100%);
+    background-attachment: fixed;
+    background-repeat: no-repeat;
+    background-size: cover;
+    background-color: #101e3e;
+  }
+}
+
+body {
+  font-family: ui-rounded, "PingFang HK", "Microsoft JhengHei", system-ui, sans-serif;
+}
+.font-serif {
+  font-family: ui-rounded, "PingFang HK", "Microsoft JhengHei", system-ui, sans-serif;
+  font-weight: 900;
+  letter-spacing: .02em;
+}
+
+/* 標題：奶油字 + 啡粗描邊，貼紙咁貼喺夜空上面 */
+.neon-title {
+  font-family: ui-rounded, "PingFang HK", "Microsoft JhengHei", system-ui, sans-serif;
+  font-weight: 900;
+  color: #fff6e3;
+  letter-spacing: .1em;
+  text-shadow:
+    3px 0 0 var(--brown), -3px 0 0 var(--brown),
+    0 3px 0 var(--brown), 0 -3px 0 var(--brown),
+    3px 3px 0 var(--brown), -3px 3px 0 var(--brown),
+    3px -3px 0 var(--brown), -3px -3px 0 var(--brown),
+    0 10px 22px rgba(0,0,0,.45);
+}
+.neon-cyan-text {
+  color: #ffe9a3;
+  text-shadow: 2px 2px 0 var(--brown), 0 4px 12px rgba(0,0,0,.4);
+}
+.neon-pink-text {
+  color: #ffd3de;
+  text-shadow: 2px 2px 0 var(--brown), 0 4px 12px rgba(0,0,0,.4);
+}
+.vertical-sign {
+  writing-mode: vertical-rl;
+  letter-spacing: .3em;
+  background: var(--cream);
+  color: var(--ink);
+  border: 3px solid var(--brown);
+  border-radius: 14px;
+  box-shadow: 0 4px 0 rgba(74,44,26,.55), 0 10px 22px rgba(0,0,0,.35);
+  text-shadow: none;
+}
+
+/* 奶油圓角卡：啡粗邊 + 貼紙式硬陰影（舊 glass 類名保留，換皮） */
+.glass {
+  background: linear-gradient(160deg, #fffaf0 0%, #fff6e3 55%, #ffeecb 100%);
+  border: 3px solid var(--brown);
+  border-radius: 20px;
+  box-shadow: 0 4px 0 rgba(74,44,26,.55), 0 14px 30px rgba(6,12,32,.4);
+  color: var(--ink);
+}
+.glass-pink {
+  background: linear-gradient(160deg, #fff5f0 0%, #ffe9ec 60%, #ffdfe8 100%);
+  border-color: var(--brown);
+  box-shadow: 0 4px 0 rgba(122,44,62,.5), 0 14px 30px rgba(6,12,32,.4);
+}
+.clip-corner { border-radius: 20px; clip-path: none; }
+
+/* 奶油卡入面嘅舊深色主題文字色，逐類轉返啡墨色系，唔使改幾千行 JSX。
+   有彩色底嘅徽章（bg-[#…]）保留白字。 */
+.glass [class*="text-white"]:not([class*="bg-[#"]) { color: var(--ink) !important; }
+.glass [class*="text-[var(--dim)]"] { color: var(--ink-dim) !important; }
+.glass [class*="text-cyan-"] { color: #0e7d99 !important; }
+.glass .neon-cyan-text { color: #0e7d99; text-shadow: none; }
+.glass .neon-pink-text { color: #c23a5e; text-shadow: none; }
+.glass [class~="text-[#ffd23c]"], .glass [class~="text-[#ffc23c]"] { color: #9a6a00 !important; }
+.glass [class~="text-[#ffb02e]"], .glass [class~="text-[#ff9f2e]"] { color: #a85e00 !important; }
+.glass [class~="text-[#2ee6a8]"] { color: #0c7a55 !important; }
+.glass [class~="text-[#ff5ca8]"], .glass [class~="text-[#ff2e88]"] { color: #c2185b !important; }
+.glass [class~="text-[#00e5ff]"], .glass [class~="text-[#7ce7f5]"] { color: #0e7d99 !important; }
+.glass [class~="text-[#a855f7]"], .glass [class~="text-[#c77dff]"],
+.glass [class~="text-[#e3c8ff]"], .glass [class~="text-[#d8b4fe]"] { color: #6d34a8 !important; }
+.glass [class~="text-[#ffe1b3]"], .glass [class~="text-[#ffe9a3]"],
+.glass [class~="text-[#ffd9a3]"], .glass [class~="text-[#ffc2cd]"],
+.glass [class~="text-[#ffb3d1]"], .glass [class~="text-[#b8f5dd]"] { color: var(--ink-dim) !important; }
+.glass [class*="bg-white/"] { background-color: rgba(122,82,48,.09) !important; }
+.glass [class*="border-white"] { border-color: rgba(107,66,38,.3) !important; }
+.glass [class*="border-cyan-"], .glass [class*="border-pink-"],
+.glass [class*="border-purple-"] { border-color: rgba(107,66,38,.45) !important; }
+.glass input, .glass textarea, .glass select, input.glass, textarea.glass { color: var(--ink); }
+.glass input::placeholder, .glass textarea::placeholder, input.glass::placeholder, textarea.glass::placeholder { color: rgba(138,106,82,.8); }
+
+/* 貼紙掣：圓角、啡粗邊、撳落去沉一沉 */
+.btn-neon {
+  font-weight: 900; color: #fff;
+  background: linear-gradient(160deg, #ff8a5c 0%, #ff6a59 55%, #f2506e 100%);
+  border: 3px solid var(--brown);
+  border-radius: 999px;
+  box-shadow: 0 5px 0 rgba(74,44,26,.65), 0 12px 24px rgba(6,12,32,.4);
+  text-shadow: 1px 1px 0 rgba(74,44,26,.45);
+  transition: transform .1s ease, box-shadow .1s ease, opacity .12s ease;
+}
+.btn-neon:active { transform: translateY(3px); box-shadow: 0 2px 0 rgba(74,44,26,.65); }
+.btn-neon:disabled { opacity: .45; box-shadow: 0 3px 0 rgba(74,44,26,.4); }
+.btn-cyan {
+  font-weight: 900; color: #123f33;
+  background: linear-gradient(160deg, #a8ecd2 0%, #7fe0c3 60%, #4fcfa8 100%);
+  border: 3px solid var(--brown);
+  border-radius: 999px;
+  box-shadow: 0 5px 0 rgba(74,44,26,.6), 0 12px 24px rgba(6,12,32,.35);
+  transition: transform .1s ease, box-shadow .1s ease, opacity .12s ease;
+}
+.btn-cyan:active { transform: translateY(3px); box-shadow: 0 2px 0 rgba(74,44,26,.6); }
+.btn-cyan:disabled { opacity: .45; box-shadow: 0 3px 0 rgba(74,44,26,.4); }
+.btn-ghost {
+  font-weight: 800; color: var(--ink);
+  background: linear-gradient(160deg, #fffaf0, #ffeecb);
+  border: 3px solid var(--brown);
+  border-radius: 16px;
+  box-shadow: 0 4px 0 rgba(74,44,26,.55);
+  transition: transform .1s ease, box-shadow .1s ease, opacity .12s ease;
+}
+.btn-ghost:active { transform: translateY(3px); box-shadow: 0 1px 0 rgba(74,44,26,.55); }
+.btn-ghost:disabled { opacity: .45; }
+.btn-ghost [class*="text-white"] { color: var(--ink) !important; }
+
+.talisman {
+  background: linear-gradient(180deg, #ffe45e, #f5c542);
+  color: #8a1f1f;
+  border: 2.5px solid var(--brown);
+  border-radius: 8px;
+  box-shadow: 0 3px 0 rgba(74,44,26,.55);
+  font-weight: 900;
+}
+
+/* 舊掃描線覆層退役：繪本唔要 CRT 質感 */
+.scanlines::after { content: none; }
+
+/* 右下圓形操作掣（攻擊／跳躍／閃避／技能）：奶油貼紙圓掣 */
+.action-btn {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  border-radius: 999px;
+  border: 3px solid var(--brown);
+  background: linear-gradient(160deg, #fffaf0, #ffeecb);
+  color: var(--ink);
+  font-weight: 900;
+  box-shadow: 0 4px 0 rgba(74,44,26,.6), 0 10px 20px rgba(6,12,32,.4);
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform .08s ease, box-shadow .08s ease, opacity .12s ease;
+}
+.action-btn:active { transform: translateY(3px) scale(.96); box-shadow: 0 1px 0 rgba(74,44,26,.6); opacity: 1 !important; }
+.action-btn:disabled { opacity: .42; filter: grayscale(.35); }
+.action-attack {
+  background: linear-gradient(160deg, #ff9a6a, #f2506e);
+  color: #fff;
+  text-shadow: 1px 1px 0 rgba(74,44,26,.5);
+}
+.action-jump { background: linear-gradient(160deg, #ffe9a3, #f2b83c); }
+.action-dodge { background: linear-gradient(160deg, #a8ecd2, #4fcfa8); color: #123f33; }
+.action-skill { background: linear-gradient(160deg, #e3c8ff, #b48ae8); color: #3d1d63; }
+
+/* 左半浮動搖桿：奶油底盤 + 珊瑚掣帽 */
+.joy-base {
+  border-radius: 999px;
+  border: 3px solid rgba(107,66,38,.85);
+  background: rgba(255,246,227,.28);
+  box-shadow: 0 4px 0 rgba(74,44,26,.35), inset 0 0 0 3px rgba(255,246,227,.35);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+.joy-knob {
+  border-radius: 999px;
+  border: 3px solid var(--brown);
+  background: linear-gradient(160deg, #ff9a6a, #f2506e);
+  color: #fff;
+  font-weight: 900;
+  text-shadow: 1px 1px 0 rgba(74,44,26,.5);
+  box-shadow: 0 4px 0 rgba(74,44,26,.6);
+}
+
+/* 案件場景圖：舊霓虹圖加暖色濾鏡，襯返繪本色溫 */
+img.loc-sticker {
+  filter: saturate(1.12) contrast(.94) brightness(1.08) sepia(.14);
+}
+
+@keyframes pulse-soft {
+  0%,100% { box-shadow: 0 5px 0 rgba(74,44,26,.65), 0 0 0 0 rgba(242,184,60,.55); }
+  50% { box-shadow: 0 5px 0 rgba(74,44,26,.65), 0 0 0 9px rgba(242,184,60,0); }
+}
+.pulse-glow { animation: pulse-soft 1.8s ease-in-out infinite; }
+.flicker { animation: none; }
+@keyframes rise-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
+.rise-in { animation: rise-in .45s ease both; }
+@keyframes node-pulse {
+  0%,100% { box-shadow: 0 0 0 3px rgba(242,184,60,.55); }
+  50% { box-shadow: 0 0 0 7px rgba(242,184,60,.25); }
+}
+.node-pulse { animation: node-pulse 1.6s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-glow, .rise-in, .node-pulse { animation: none; }
+}
+
+@keyframes tram-pass {
+  0% { transform: translateX(-130px); }
+  55% { transform: translateX(110vw); }
+  100% { transform: translateX(110vw); }
+}
+.tram-pass { animation: tram-pass 14s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .tram-pass { animation: none; display: none; }
+}
+
+/* 夜間規律預告倒數條：15 秒行完就到規律時刻 */
+@keyframes signal-countdown {
+  from { width: 0%; }
+  to { width: 100%; }
+}
+.signal-countdown { animation: signal-countdown 15s linear forwards; }
+@media (prefers-reduced-motion: reduce) {
+  .signal-countdown { animation: none; width: 100%; }
+}
+
+/* 320px 窄屏：戰鬥掣副標收起，淨留招名，唔好擠到換行 */
+@media (max-width: 360px) {
+  .btn-sub { display: none; }
+}
+
+/* UI 分層規格（試玩意見，街道／戰鬥／App 共用同一把尺）：
+   canvas 0 ＜ 光暈/vignette 5 ＜ HUD（心心/任務卡/標題）10
+   ＜ 狀態芯片 20 ＜ 操作掣/搖桿/分頁欄 30 ＜ 面板/對話/序章卡 40
+   ＜ toast 50。狀態芯片入同一欄逐行排，唔好用同一個 top 疊住；
+   純顯示層一律 pointer-events-none，唔擋搖桿同鏡頭拖曳。
+   JSX 一律用下面 layer-* class，唔再手寫 z 數字，改分層只改呢度。 */
+:root {
+  --layer-canvas: 0;
+  --layer-glow: 5;
+  --layer-hud: 10;
+  --layer-chip: 20;
+  --layer-controls: 30;
+  --layer-panel: 40;
+  --layer-toast: 50;
+}
+.layer-canvas { z-index: var(--layer-canvas); }
+.layer-glow { z-index: var(--layer-glow); }
+.layer-hud { z-index: var(--layer-hud); }
+.layer-chip { z-index: var(--layer-chip); }
+.layer-controls { z-index: var(--layer-controls); }
+.layer-panel { z-index: var(--layer-panel); }
+.layer-toast { z-index: var(--layer-toast); }

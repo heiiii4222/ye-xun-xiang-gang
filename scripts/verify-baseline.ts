@@ -1,0 +1,740 @@
+// ============================================================
+// 夜巡香港 — 基線驗收 harness（A2 夾位／A1 平台鏡頭／α 拾取／
+// 標題安全區）
+// ============================================================
+// 用法：bun scripts/verify-baseline.ts（或 bun run verify:baseline）
+// 全部通過 exit 0，任何一項失敗 exit 1 並逐項列明。
+//
+// 目的：v0.9.5 三項修復（A2/A1/α）同標題遮眼修復唔好俾之後
+// 嘅改版靜靜雞整返壞。呢度驗嘅係 engine.ts 純函數行為 +
+// α 碎片座標放置 + 標題版式結構，唔使開瀏覽器、唔靠截圖估。
+// 真機手感（搖桿／鏡頭平滑／拾取觸發）仍然要試玩確認，
+// harness 過關唔等於真機過關——基線閘門兩樣都要。
+// ============================================================
+
+import { readFileSync } from "node:fs";
+import {
+  chooseSafeCameraYaw,
+  coverFocalBandY,
+  HERO_OBJECT_POSITION_Y,
+  INTERACT_RADIUS_M,
+  multiRayCameraCollision,
+  pickInteractMarker,
+  pointInsidePlayerBoxes,
+  pushPointOutOfCameraBoxes,
+  resolveCameraPosition,
+  resolvePlayerCollision,
+  segmentCameraCollision,
+  type CameraBox,
+  type InteractKind,
+  type PlayerBox,
+} from "../client/src/game/engine";
+import {
+  EQUIP_SLOT,
+  TALENTS,
+  emptyEquippedSlots,
+  equippedIds,
+  growthInventory,
+  growthValidationIssues,
+  normalizeActiveSlots,
+  normalizeEquippedSlots,
+  normalizeTalents,
+  talentPointsTotal,
+  toggleActiveSlot,
+  toggleEquipSlot,
+  toggleEquippedTalent,
+} from "../client/src/game/growth";
+import {
+  applyMainlineBFact,
+  MAINLINE_B_CH1,
+  mainlineBNextTarget,
+  mainlineBProgress,
+  normalizeMainlineBFacts,
+} from "../client/src/game/mainlineB";
+
+let passed = 0;
+const failures: string[] = [];
+
+function check(group: string, name: string, ok: boolean, detail = "") {
+  if (ok) {
+    passed++;
+  } else {
+    failures.push(`[${group}] ${name}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+
+const near = (a: number, b: number, eps = 0.05) => Math.abs(a - b) <= eps;
+
+// 確定性偽隨機（LCG），fuzz 每次跑同一批案例，失敗可重現。
+function makeRng(seed: number) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+// ============================================================
+// A2 夾位：resolvePlayerCollision / pointInsidePlayerBoxes
+// ============================================================
+{
+  const G = "A2 夾位";
+
+  // 空地唔郁
+  const free = resolvePlayerCollision({ x: 1, z: 2 }, []);
+  check(G, "空地位置不變", free.x === 1 && free.z === 2);
+
+  // 單牆推返出嚟，推完唔喺盒入面
+  const wall: PlayerBox = { minX: 2, maxX: 4, minZ: -5, maxZ: 5 };
+  const pushed = resolvePlayerCollision({ x: 2.2, z: 0 }, [wall]);
+  check(G, "單牆推出盒外", !pointInsidePlayerBoxes(pushed, [wall]), JSON.stringify(pushed));
+  check(G, "單牆沿最短軸推（向西）", pushed.x < 2 && near(pushed.z, 0));
+
+  // 窄縫夾位：電車盒 + 的士盒之間縫隙細過玩家直徑，企正中間
+  // 推擠會振盪，要靠逃生搜尋出到嚟，唔准留低夾位。
+  const tram: PlayerBox = { minX: -3, maxX: -0.3, minZ: -8, maxZ: 8 };
+  const taxi: PlayerBox = { minX: 0.3, maxX: 2.3, minZ: -8, maxZ: 8 };
+  const gap = resolvePlayerCollision({ x: 0, z: 0 }, [tram, taxi]);
+  check(
+    G,
+    "窄縫夾位逃生成功",
+    !pointInsidePlayerBoxes(gap, [tram, taxi]),
+    JSON.stringify(gap),
+  );
+  check(
+    G,
+    "窄縫逃生唔瞬移太遠（≤5.5 米）",
+    Math.hypot(gap.x, gap.z) <= 5.5,
+    JSON.stringify(gap),
+  );
+  // 冪等：解困後再解一次唔應該再郁（存檔寫返正確位置嘅前提）
+  const gap2 = resolvePlayerCollision(gap, [tram, taxi]);
+  check(G, "解困結果冪等", near(gap2.x, gap.x, 0.001) && near(gap2.z, gap.z, 0.001));
+
+  // 牆角：兩面垂直牆夾角
+  const cornerA: PlayerBox = { minX: 1, maxX: 6, minZ: -6, maxZ: 6 };
+  const cornerB: PlayerBox = { minX: -6, maxX: 6, minZ: 1, maxZ: 6 };
+  const corner = resolvePlayerCollision({ x: 1.2, z: 1.2 }, [cornerA, cornerB]);
+  check(G, "牆角夾位出到嚟", !pointInsidePlayerBoxes(corner, [cornerA, cornerB]));
+
+  // 平台上面唔俾平台盒推走：企到高過盒頂（h）就越得過
+  const platform: PlayerBox = { minX: -4, maxX: 4, minZ: -4, maxZ: 4, h: 2.2 };
+  const onPlatform = resolvePlayerCollision({ x: 0, z: 0 }, [platform], {
+    groundYAt: () => 2.2,
+  });
+  check(G, "企喺平台上面唔俾推走", onPlatform.x === 0 && onPlatform.z === 0);
+  const underPlatform = resolvePlayerCollision({ x: 0, z: 0 }, [platform], {
+    groundYAt: () => 0,
+  });
+  check(
+    G,
+    "平台底地面照樣推返出嚟",
+    !pointInsidePlayerBoxes(underPlatform, [platform], { groundYAt: () => 0 }),
+  );
+
+  // 頭頂招牌（yMin）：地面行得過，跳起先撞
+  const sign: PlayerBox = { minX: -1, maxX: 1, minZ: -1, maxZ: 1, yMin: 2.6 };
+  const underSign = resolvePlayerCollision({ x: 0, z: 0 }, [sign], { groundYAt: () => 0 });
+  check(G, "地面行過頭頂招牌唔俾推", underSign.x === 0 && underSign.z === 0);
+  const jumpIntoSign = resolvePlayerCollision({ x: 0, z: 0 }, [sign], {
+    groundYAt: () => 1.0,
+  });
+  check(
+    G,
+    "跳起撞招牌推返出嚟",
+    !pointInsidePlayerBoxes(jumpIntoSign, [sign], { groundYAt: () => 1.0 }),
+  );
+
+  // 逃生優先同高度：平台上夾位唔瞬移落街
+  const platGround = (x: number) => (x > -6 ? 2.2 : 0);
+  const platBoxA: PlayerBox = { minX: -2, maxX: -0.3, minZ: -8, maxZ: 8, h: 9 };
+  const platBoxB: PlayerBox = { minX: 0.3, maxX: 2, minZ: -8, maxZ: 8, h: 9 };
+  const platEscape = resolvePlayerCollision({ x: 0, z: 0 }, [platBoxA, platBoxB], {
+    groundYAt: platGround,
+  });
+  check(
+    G,
+    "平台夾位逃生留返平台高度",
+    !pointInsidePlayerBoxes(platEscape, [platBoxA, platBoxB], { groundYAt: platGround }) &&
+      Math.abs(platGround(platEscape.x) - 2.2) <= 0.75,
+    JSON.stringify(platEscape),
+  );
+
+  // 邊界 clamp + NaN 防護（壞存檔座標入街唔好卡死）
+  const bounded = resolvePlayerCollision({ x: 999, z: -999 }, []);
+  check(G, "超出街道邊界 clamp 返入嚟", bounded.x <= 27 && bounded.z >= -70);
+  const nanPos = resolvePlayerCollision({ x: Number.NaN, z: Number.NaN }, [wall]);
+  check(
+    G,
+    "NaN 座標回傳有限位置",
+    Number.isFinite(nanPos.x) && Number.isFinite(nanPos.z),
+    JSON.stringify(nanPos),
+  );
+
+  // Fuzz：稀疏障礙格仔 + 隨機位置，解困後永遠唔喺盒入面
+  const rng = makeRng(20261227);
+  let fuzzFail = 0;
+  for (let i = 0; i < 400; i++) {
+    const boxes: PlayerBox[] = [];
+    for (let gx = -3; gx <= 3; gx++) {
+      for (let gz = -3; gz <= 3; gz++) {
+        if (rng() < 0.45) continue;
+        const w = 1 + rng() * 3;
+        const d = 1 + rng() * 3;
+        boxes.push({
+          minX: gx * 8 - w / 2,
+          maxX: gx * 8 + w / 2,
+          minZ: gz * 8 - d / 2,
+          maxZ: gz * 8 + d / 2,
+        });
+      }
+    }
+    const pos = { x: (rng() - 0.5) * 44, z: (rng() - 0.5) * 44 };
+    const out = resolvePlayerCollision(pos, boxes);
+    if (pointInsidePlayerBoxes(out, boxes)) fuzzFail++;
+  }
+  check(G, "fuzz 400 案例解困後唔留夾位", fuzzFail === 0, `失敗 ${fuzzFail} 宗`);
+}
+
+// ============================================================
+// A1 平台鏡頭：resolveCameraPosition / chooseSafeCameraYaw 等
+// ============================================================
+{
+  const G = "A1 鏡頭";
+  const insideCamBox = (p: { x: number; y: number; z: number }, boxes: CameraBox[], r = 0.46) =>
+    boxes.some(
+      (b) =>
+        p.x > b.minX - r && p.x < b.maxX + r &&
+        p.z > b.minZ - r && p.z < b.maxZ + r &&
+        p.y > b.yMin - r && p.y < b.yMax + r,
+    );
+
+  // 無遮擋直達理想位
+  const clear = resolveCameraPosition({ x: 0, y: 1.6, z: 0 }, { x: 0, y: 2.4, z: 7 }, []);
+  check(G, "無遮擋鏡頭直達", !clear.hit && near(clear.position.z, 7));
+
+  // 牆近過 minDistance：停喺牆前，唔准為湊距離入牆
+  const nearWall: CameraBox = { minX: -4, maxX: 4, minZ: 1.6, maxZ: 2.4, yMin: 0, yMax: 6, pushMode: "xz" };
+  const stopped = segmentCameraCollision(
+    { x: 0, y: 1.6, z: 0 },
+    { x: 0, y: 1.6, z: 8 },
+    [nearWall],
+    { minDistance: 3.2 },
+  );
+  check(
+    G,
+    "牆近過 minDistance 停喺牆前唔入牆",
+    stopped.hit && stopped.position.z < nearWall.minZ && stopped.distance < 3.2,
+    JSON.stringify(stopped.position),
+  );
+
+  // 黑貓頭已經喺盒擴張範圍（貼簷篷底）：唔計嗰盒，射線出得去
+  const canopyOverHead: CameraBox = { minX: -3, maxX: 3, minZ: -3, maxZ: 3, yMin: 2.0, yMax: 2.3, pushMode: "lift" };
+  const fromUnder = segmentCameraCollision(
+    { x: 0, y: 1.7, z: 0 },
+    { x: 0, y: 1.7, z: 8 },
+    [canopyOverHead],
+  );
+  check(G, "貼簷篷底起點唔截死射線", !fromUnder.hit);
+
+  // 薄平台抬鏡（A1 核心）：理想位喺平台另一邊，鏡頭升上平台頂
+  // 而唔係停喺平台底變黑平面。
+  const platformBox: CameraBox = { minX: -3, maxX: 3, minZ: 2, maxZ: 6, yMin: 1.9, yMax: 2.1, pushMode: "lift" };
+  const lifted = resolveCameraPosition(
+    { x: 0, y: 1.6, z: 0 },
+    { x: 0, y: 2.2, z: 7 },
+    [platformBox],
+  );
+  check(
+    G,
+    "薄平台抬鏡升上頂",
+    lifted.position.y > platformBox.yMax + 0.46 && !insideCamBox(lifted.position, [platformBox]),
+    JSON.stringify(lifted.position),
+  );
+  check(G, "抬鏡後視線長過截停距離", lifted.distance > 2);
+
+  // 薄遮擋太高：抬得太離譜就唔抬，停喺遮擋前面
+  const highThin: CameraBox = { minX: -3, maxX: 3, minZ: 2, maxZ: 6, yMin: 5.8, yMax: 6.0, pushMode: "lift" };
+  const notLifted = resolveCameraPosition(
+    { x: 0, y: 1.6, z: 0 },
+    { x: 0, y: 2.2, z: 7 },
+    [highThin],
+  );
+  check(
+    G,
+    "過高薄遮擋唔硬抬、停喺前面",
+    notLifted.position.y < 4 && !insideCamBox(notLifted.position, [highThin]),
+    JSON.stringify(notLifted.position),
+  );
+
+  // 厚遮擋（>1.35 米）唔當薄平台抬
+  const thickLift: CameraBox = { minX: -3, maxX: 3, minZ: 2, maxZ: 6, yMin: 0.5, yMax: 2.1, pushMode: "lift" };
+  const thickResult = resolveCameraPosition(
+    { x: 0, y: 1.6, z: 0 },
+    { x: 0, y: 2.2, z: 7 },
+    [thickLift],
+  );
+  check(
+    G,
+    "厚遮擋唔抬鏡、停喺前面",
+    thickResult.position.z < thickLift.minZ && !insideCamBox(thickResult.position, [thickLift]),
+    JSON.stringify(thickResult.position),
+  );
+
+  // pushPointOut 三種 pushMode
+  const liftPushed = pushPointOutOfCameraBoxes({ x: 0, y: 2.0, z: 4 }, [platformBox]);
+  check(G, "pushOut lift 升上盒頂", liftPushed.y > platformBox.yMax + 0.46);
+  const xzWall: CameraBox = { minX: 1, maxX: 3, minZ: -3, maxZ: 3, yMin: 0, yMax: 6, pushMode: "xz" };
+  const xzPushed = pushPointOutOfCameraBoxes({ x: 1.2, y: 2.0, z: 0 }, [xzWall]);
+  check(
+    G,
+    "pushOut xz 只水平推、高度不變",
+    xzPushed.x < xzWall.minX && near(xzPushed.y, 2.0),
+    JSON.stringify(xzPushed),
+  );
+  const slab: CameraBox = { minX: -3, maxX: 3, minZ: -3, maxZ: 3, yMin: 1.8, yMax: 2.2, pushMode: "shortest" };
+  const slabPushed = pushPointOutOfCameraBoxes({ x: 0, y: 2.15, z: 0 }, [slab]);
+  check(G, "pushOut shortest 近頂向上推", slabPushed.y > slab.yMax);
+
+  // 多射線：中心線擦過招牌邊、偏移射線先撞到都要截停
+  const signEdge: CameraBox = { minX: 0.47, maxX: 1.6, minZ: 4, maxZ: 5, yMin: 0, yMax: 3, pushMode: "shortest" };
+  const centerOnly = segmentCameraCollision({ x: 0, y: 1.6, z: 0 }, { x: 0, y: 1.6, z: 8 }, [signEdge]);
+  const multi = multiRayCameraCollision({ x: 0, y: 1.6, z: 0 }, { x: 0, y: 1.6, z: 8 }, [signEdge]);
+  check(
+    G,
+    "多射線捉到中心線漏咗嘅招牌邊",
+    !centerOnly.hit && multi.hit && multi.distance < 8,
+    `center hit=${centerOnly.hit} multi hit=${multi.hit} d=${multi.distance}`,
+  );
+
+  // 回正安全角度：開闊地方唔轉向；背後係牆就繞去視線長嘅角度
+  const open = chooseSafeCameraYaw({ x: 0, y: 1.6, z: 0 }, 0, 0.35, 7, []);
+  check(G, "開闊地方回正唔轉向", !open.hit && near(open.yaw, 0, 0.001));
+  const wallBehind: CameraBox = { minX: -5, maxX: 5, minZ: 2.2, maxZ: 3.2, yMin: 0, yMax: 7, pushMode: "xz" };
+  const safe = chooseSafeCameraYaw({ x: 0, y: 1.6, z: 0 }, 0, 0.35, 7, [wallBehind]);
+  const direct = resolveCameraPosition(
+    { x: 0, y: 1.6, z: 0 },
+    { x: 0, y: 1.5 + Math.sin(0.35) * 7, z: Math.cos(0.35) * 7 },
+    [wallBehind],
+  );
+  check(
+    G,
+    "背後係牆回正繞去安全角度、視線長過直推",
+    safe.clearDistance > direct.distance && !insideCamBox(safe.position, [wallBehind]),
+    `safe=${safe.clearDistance.toFixed(2)} direct=${direct.distance.toFixed(2)}`,
+  );
+
+  // Fuzz：稀疏鏡頭盒 + 隨機理想位，解算後唔入盒
+  const rng = makeRng(987654);
+  let fuzzFail = 0;
+  for (let i = 0; i < 300; i++) {
+    const boxes: CameraBox[] = [];
+    for (let gx = -2; gx <= 2; gx++) {
+      for (let gz = -2; gz <= 2; gz++) {
+        if (rng() < 0.5) continue;
+        const thin = rng() < 0.4;
+        boxes.push({
+          minX: gx * 9 - 2,
+          maxX: gx * 9 + 2,
+          minZ: gz * 9 - 2,
+          maxZ: gz * 9 + 2,
+          yMin: thin ? 1.8 + rng() : 0,
+          yMax: thin ? 2.0 + rng() : 5 + rng() * 3,
+          pushMode: thin ? "lift" : rng() < 0.5 ? "xz" : "shortest",
+        });
+      }
+    }
+    const head = { x: (rng() - 0.5) * 30, y: 1.6, z: (rng() - 0.5) * 30 };
+    const yaw = rng() * Math.PI * 2;
+    const desired = {
+      x: head.x + Math.sin(yaw) * 7,
+      y: 1.5 + Math.sin(0.35) * 7,
+      z: head.z + Math.cos(yaw) * 7,
+    };
+    const out = resolveCameraPosition(head, desired, boxes);
+    // 容許 2cm 邊界誤差；入盒深過呢個先算失敗
+    if (insideCamBox(out.position, boxes, 0.44)) fuzzFail++;
+  }
+  check(G, "fuzz 300 案例鏡頭解算後唔入盒", fuzzFail === 0, `失敗 ${fuzzFail} 宗`);
+}
+
+// ============================================================
+// α 筆記拾取：pickInteractMarker + 碎片座標放置
+// ============================================================
+{
+  const G = "α 拾取";
+  const marker = (id: string, kind: InteractKind, x: number, z: number) => ({ id, kind, x, z });
+  const origin = { x: 0, z: 0 };
+
+  // 企正喺碎片上面，4 米外支線街坊唔准搶掣（α 原始 bug）
+  const underfoot = pickInteractMarker(
+    [marker("note:note-1", "collect", 0.2, 0), marker("quest:sq-x", "side", 4.0, 0)],
+    origin,
+  );
+  check(G, "企喺碎片上面出拾起掣、唔俾遠處街坊搶", underfoot?.id === "note:note-1");
+
+  // 距離相近（≤1.5 米帶寬）先至優先級生效：主線贏收集
+  const nearMain = pickInteractMarker(
+    [marker("collect:a", "collect", 1.2, 0), marker("case:choihung", "main", 2.0, 0)],
+    origin,
+  );
+  check(G, "距離相近主線優先過收集", nearMain?.id === "case:choihung");
+
+  // 主線遠好多就唔搶：近身收集贏
+  const farMain = pickInteractMarker(
+    [marker("collect:a", "collect", 1.0, 0), marker("case:choihung", "main", 3.0, 0)],
+    origin,
+  );
+  check(G, "主線遠過帶寬唔搶近身收集", farMain?.id === "collect:a");
+
+  // 第一案調查位最高優先（帶寬內贏主線）
+  const investigate = pickInteractMarker(
+    [marker("case:choihung", "main", 1.0, 0), marker("firstcase:spot-1", "investigate", 2.4, 0)],
+    origin,
+  );
+  check(G, "調查位帶寬內最高優先", investigate?.id === "firstcase:spot-1");
+
+  // 鎖定遲滯：已出緊嘅掣唔俾同級／低級近少少嘅挑戰者搶走閃爍
+  const lockedKept = pickInteractMarker(
+    [marker("quest:sq-x", "side", 2.0, 0), marker("collect:a", "collect", 1.8, 0)],
+    origin,
+    "quest:sq-x",
+  );
+  check(G, "鎖定遲滯唔閃爍換掣", lockedKept?.id === "quest:sq-x");
+
+  // 但企到埋身嘅新目標照換
+  const lockedOverridden = pickInteractMarker(
+    [marker("quest:sq-x", "side", 3.5, 0), marker("note:note-3", "collect", 0.3, 0)],
+    origin,
+    "quest:sq-x",
+  );
+  check(G, "埋身碎片換走鎖定掣", lockedOverridden?.id === "note:note-3");
+
+  // 高優先級挑戰者唔受遲滯擋
+  const priorityOverride = pickInteractMarker(
+    [marker("collect:a", "collect", 1.0, 0), marker("case:choihung", "main", 1.4, 0)],
+    origin,
+    "collect:a",
+  );
+  check(G, "高優先主線換走鎖定收集掣", priorityOverride?.id === "case:choihung");
+
+  // 半徑外唔出掣；啱啱等於半徑都唔出（嚴格 <）
+  check(
+    G,
+    "互動半徑外唔出掣",
+    pickInteractMarker([marker("collect:a", "collect", INTERACT_RADIUS_M + 0.1, 0)], origin) === null &&
+      pickInteractMarker([marker("collect:a", "collect", INTERACT_RADIUS_M, 0)], origin) === null &&
+      pickInteractMarker([], origin) === null,
+  );
+
+  // 碎片座標放置（由 App.tsx 源碼讀，唔 import 成個 App）：
+  // 8 頁齊、id 唯一、高處三頁真係喺貓道 x=±9.5、唔貼支線街坊
+  // （≤1.5 米會搶掣）、互相唔重疊（>3 米）。
+  const appSrc = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const noteBlock = appSrc.slice(
+    appSrc.indexOf("const NOTE_FRAGMENTS"),
+    appSrc.indexOf("] as const;", appSrc.indexOf("const NOTE_FRAGMENTS")),
+  );
+  const notes = [...noteBlock.matchAll(/id: "(note-\d+)", x: (-?[\d.]+), z: (-?[\d.]+)/g)].map(
+    (m) => ({ id: m[1]!, x: Number(m[2]), z: Number(m[3]) }),
+  );
+  check(G, "筆記碎片 8 頁齊", notes.length === 8, `讀到 ${notes.length} 頁`);
+  check(
+    G,
+    "筆記碎片 id 唯一",
+    new Set(notes.map((n) => n.id)).size === notes.length,
+  );
+  const highNotes = notes.filter((n) => ["note-2", "note-5", "note-8"].includes(n.id));
+  check(
+    G,
+    "高處三頁喺貓道真位置（|x|=9.5）",
+    highNotes.length === 3 && highNotes.every((n) => Math.abs(Math.abs(n.x) - 9.5) < 0.01),
+    JSON.stringify(highNotes),
+  );
+  let pairwiseOk = true;
+  for (const a of notes) {
+    for (const b of notes) {
+      if (b.id > a.id && Math.hypot(a.x - b.x, a.z - b.z) <= 3) pairwiseOk = false;
+    }
+  }
+  check(G, "筆記碎片互相距離 >3 米唔重疊", pairwiseOk);
+
+  const questsSrc = readFileSync(new URL("../client/src/game/quests.ts", import.meta.url), "utf8");
+  const questPos = [...questsSrc.matchAll(/pos: \{ x: (-?[\d.]+), z: (-?[\d.]+) \}/g)].map(
+    (m) => ({ x: Number(m[1]), z: Number(m[2]) }),
+  );
+  check(G, "支線座標讀得到", questPos.length >= 10, `讀到 ${questPos.length} 個`);
+  const tooClose = notes.filter((n) =>
+    questPos.some((q) => Math.hypot(n.x - q.x, n.z - q.z) <= 1.5),
+  );
+  check(
+    G,
+    "筆記碎片唔貼支線街坊（>1.5 米唔搶掣）",
+    tooClose.length === 0,
+    tooClose.map((n) => n.id).join("、"),
+  );
+}
+
+// ============================================================
+// 標題安全區：版式結構 + 雙眼帶幾何（多視窗尺寸）
+// ============================================================
+{
+  const G = "標題安全區";
+  const appSrc = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+
+  // 結構：hero panel 喺控制區之前、兩者都係 in-flow；
+  // fixed 全屏 hero 只俾非標題 stage；object-position 同 engine 同步。
+  const panelIdx = appSrc.indexOf("data-title-hero-panel", appSrc.indexOf('stage === "title"'));
+  const controlsIdx = appSrc.indexOf("data-title-controls", appSrc.indexOf('stage === "title"'));
+  check(
+    G,
+    "標題 hero panel 喺控制區之前（in-flow 唔重疊）",
+    panelIdx > 0 && controlsIdx > panelIdx,
+  );
+  check(
+    G,
+    "fixed 全屏 hero 只俾非標題 stage",
+    appSrc.includes('{stage !== "title" && ('),
+  );
+  check(
+    G,
+    `object-position 同 engine HERO_OBJECT_POSITION_Y=${HERO_OBJECT_POSITION_Y} 同步`,
+    appSrc.includes(`object-[center_${Math.round(HERO_OBJECT_POSITION_Y * 100)}%]`),
+  );
+  check(
+    G,
+    "控制區唔用 sticky overlay 壓 panel",
+    /data-title-controls className="shrink-0"/.test(appSrc),
+  );
+
+  // 幾何：逐視窗尺寸計 panel 大細（版式常數跟 App.tsx class：
+  // px-5、max-w-xl、py-3、gap-3、標題/簡介、開始掣 56、標籤列、
+  // 更新日誌掣 44；≤560 高收起簡介同標籤列），驗雙眼帶完整
+  // 落喺 panel 入面。safe-area 另加一組手機尺寸驗。
+  const viewports: [string, number, number, number][] = [
+    // [名, 闊, 高, safe-area 上下總和]
+    ["手機直版 390×844", 390, 844, 81],
+    ["手機直版 375×667", 375, 667, 0],
+    ["手機直版 360×640", 360, 640, 0],
+    ["窄手機 320×568", 320, 568, 0],
+    ["平板 768×1024", 768, 1024, 0],
+    ["桌面 1440×900", 1440, 900, 0],
+    ["桌面 1280×720", 1280, 720, 0],
+    ["矮桌面 1024×600", 1024, 600, 0],
+    ["手機橫版 844×390", 844, 390, 0],
+  ];
+  for (const [label, vw, vh, safe] of viewports) {
+    const short = vh <= 560;
+    const headerH = 16 + 6 + (short ? 36 : vw >= 640 ? 60 : 48) + (short ? 0 : 56);
+    const controlsH = short ? 56 + 10 + 44 : 56 + 24 + 36 + 54;
+    const panelW = Math.min(576, vw - 40);
+    const panelH = vh - safe - headerH - controlsH - 24 - 24; // py-3 + gap-3×2
+    const band = coverFocalBandY(panelW, panelH);
+    check(
+      G,
+      `${label} 雙眼帶完整喺 panel 入面`,
+      panelH >= 150 && band.top >= 4 && band.bottom <= panelH - 4,
+      `panel ${panelW}×${panelH} 眼帶 ${band.top.toFixed(0)}–${band.bottom.toFixed(0)}`,
+    );
+  }
+}
+
+// ============================================================
+// 主線 B「失物與回聲」第一章：狀態機／次序／防重派／座標
+// ============================================================
+{
+  const G = "主線 B";
+  const run = (facts: string[]) => mainlineBProgress(facts, true).state;
+
+  check(G, "第一案未結案鎖住", mainlineBProgress([], false).state === "locked");
+  check(G, "結案後可接", run([]) === "available");
+  check(G, "延後唔消失、唔當完成", run(["mb1-deferred"]) === "deferred");
+  check(
+    G,
+    "延後再接行得通",
+    run(applyMainlineBFact(["mb1-deferred"], "mb1-accepted").facts) === "in-progress",
+  );
+  // 兩種收集次序各行一次（計劃驗收清單）：失物先／回聲先都去到可交還
+  const lostFirst = ["mb1-accepted", "mb1-lost-key", "mb1-echo-voice"];
+  const echoFirst = ["mb1-accepted", "mb1-echo-voice", "mb1-lost-key"];
+  check(G, "失物先、回聲後 → 可交還", run(lostFirst) === "ready-to-return");
+  check(G, "回聲先、失物後 → 可交還", run(echoFirst) === "ready-to-return");
+  check(
+    G,
+    "交還後完成",
+    run(applyMainlineBFact(lostFirst, "mb1-returned").facts) === "completed",
+  );
+  // 獎勵防重派：同一事實寫第二次 added=false
+  const once = applyMainlineBFact(["mb1-accepted"], "mb1-lost-key");
+  const twice = applyMainlineBFact(once.facts, "mb1-lost-key");
+  check(G, "事實冪等、獎勵唔重派", once.added && !twice.added);
+  // 壞檔正規化：未知／重複清走；交還咗補返前置，唔卡喺唔成立狀態
+  check(
+    G,
+    "未知事實清走",
+    normalizeMainlineBFacts(["mb1-accepted", "bogus", "mb1-accepted"]).join() ===
+      "mb1-accepted",
+  );
+  check(G, "只有交還記錄都推算到完成", run(["mb1-returned"]) === "completed");
+  check(G, "非陣列存檔欄位當空", normalizeMainlineBFacts(undefined).length === 0);
+  // 單一導航目標：未接指招領板；進行中指近啲嗰點；齊晒指返招領板；完成冇目標
+  const atBoard = { x: MAINLINE_B_CH1.board.x, z: MAINLINE_B_CH1.board.z };
+  check(
+    G,
+    "未接導航指招領板",
+    mainlineBNextTarget([], true, atBoard)?.id === "board",
+  );
+  check(
+    G,
+    "進行中導航指近啲嘅未完成點（近回聲先指回聲）",
+    mainlineBNextTarget(["mb1-accepted"], true, {
+      x: MAINLINE_B_CH1.echo.x,
+      z: MAINLINE_B_CH1.echo.z + 5,
+    })?.id === "echo",
+  );
+  check(
+    G,
+    "做完一樣導航指剩低嗰樣",
+    mainlineBNextTarget(["mb1-accepted", "mb1-echo-voice"], true, atBoard)?.id ===
+      "lost",
+  );
+  check(
+    G,
+    "齊晒導航返招領板、完成後冇目標",
+    mainlineBNextTarget(lostFirst, true, atBoard)?.id === "board" &&
+      mainlineBNextTarget([...lostFirst, "mb1-returned"], true, atBoard) === null,
+  );
+  // 座標唔搶掣：三點互相 >10 米，同支線／案件／筆記 >4.5 米
+  // （支線座標由 quests.ts 讀，同 α 嗰段同一方法）
+  const pts = [MAINLINE_B_CH1.board, MAINLINE_B_CH1.lost, MAINLINE_B_CH1.echo];
+  let pairwiseOk = true;
+  for (const a of pts)
+    for (const b of pts)
+      if (b.id > a.id && Math.hypot(a.x - b.x, a.z - b.z) <= 10) pairwiseOk = false;
+  check(G, "主線 B 三點互相距離 >10 米", pairwiseOk);
+  const questsSrc = readFileSync(new URL("../client/src/game/quests.ts", import.meta.url), "utf8");
+  const questPos = [...questsSrc.matchAll(/pos: \{ x: (-?[\d.]+), z: (-?[\d.]+) \}/g)].map(
+    (m) => ({ x: Number(m[1]), z: Number(m[2]) }),
+  );
+  const casePos = [...questsSrc.matchAll(/: \{ x: (-?[\d.]+), z: (-?[\d.]+), label:/g)].map(
+    (m) => ({ x: Number(m[1]), z: Number(m[2]) }),
+  );
+  const tooClose = pts.filter(
+    (p) =>
+      questPos.some((q) => Math.hypot(p.x - q.x, p.z - q.z) <= 4.5) ||
+      casePos.some((q) => Math.hypot(p.x - q.x, p.z - q.z) <= 4.5),
+  );
+  check(
+    G,
+    "主線 B 三點唔貼支線／案件（>4.5 米唔搶掣）",
+    tooClose.length === 0,
+    tooClose.map((p) => p.id).join("、"),
+  );
+  // 接駁檢查（源碼）：存檔欄位、標記、追蹤切換、更新日誌版本齊
+  const appSrc = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const changelogSrc = readFileSync(
+    new URL("../client/src/game/changelog.ts", import.meta.url),
+    "utf8",
+  );
+  check(
+    G,
+    "App 接駁齊（存檔欄位／標記／對話／任務卡）",
+    appSrc.includes("mainlineB: string[]") &&
+      appSrc.includes("mainlineb:board") &&
+      appSrc.includes("chooseMainlineB") &&
+      appSrc.includes("追蹤主線 B"),
+  );
+  check(G, "更新日誌版本已更新", changelogSrc.includes('GAME_VERSION = "v0.9.8"'));
+}
+
+// ============================================================
+// 成長大更新 v0.9.8：清單盤點／配裝／四槽／天賦
+// ============================================================
+{
+  const G = "成長系統";
+  // 清單盤點：69 項、分類齊全、冇死節點
+  const inventory = growthInventory();
+  check(G, "清單共 69 項（45 技能＋12 裝備＋12 天賦）", inventory.length === 69, String(inventory.length));
+  check(
+    G,
+    "每項有目的分類同說明（未分類 0）",
+    inventory.every((i) => ["查案", "行動", "戰鬥", "街坊"].includes(i.purpose) && i.desc.trim()),
+  );
+  const family: Record<string, string> = {
+    torch: "攻擊", "neon-lamp": "攻擊", menu: "安撫", "tram-bell": "安撫",
+  };
+  check(G, "盤點驗證零問題（死節點／槽位／疊加）", growthValidationIssues(family).length === 0,
+    growthValidationIssues(family).join("；"));
+  // 四槽：同用途同槽，唔疊加
+  check(G, "攻擊兩件同爪槽", EQUIP_SLOT["torch"] === "claw" && EQUIP_SLOT["neon-lamp"] === "claw");
+  check(G, "安撫兩件同鈴槽", EQUIP_SLOT["menu"] === "bell" && EQUIP_SLOT["tram-bell"] === "bell");
+  let slots = emptyEquippedSlots();
+  slots = toggleEquipSlot(slots, "torch");
+  slots = toggleEquipSlot(slots, "amulet");
+  check(G, "兩槽同時生效", equippedIds(slots).length === 2);
+  slots = toggleEquipSlot(slots, "neon-lamp");
+  check(G, "同槽換件唔疊加", equippedIds(slots).length === 2 && slots.claw === "neon-lamp");
+  slots = toggleEquipSlot(slots, "neon-lamp");
+  check(G, "再撳卸下", slots.claw === null);
+  // 遷移：舊單件入槽、錯槽／未擁有修復
+  const legacy = normalizeEquippedSlots(undefined, "compass", ["compass", "torch"]);
+  check(G, "舊存檔單件自動入護符槽", legacy.slots.charm === "compass");
+  const bad = normalizeEquippedSlots(
+    { bell: "torch", claw: "ghost-item", cloak: "amulet", charm: "amulet" },
+    null,
+    ["torch", "amulet"],
+  );
+  check(G, "錯槽／未擁有／重複全部卸下並報告",
+    bad.slots.bell === null && bad.slots.claw === null && bad.slots.charm === null &&
+    bad.slots.cloak === "amulet" && bad.repairs.length === 3, bad.repairs.join("；"));
+  // 主動技槽：舊存檔自動入槽、未學清走、滿格換第一格
+  const auto = normalizeActiveSlots(undefined, ["p10", "m10", "r10"]);
+  check(G, "舊存檔已學主動技頭兩招自動入槽", auto.slots[0] === "p10" && auto.slots[1] === "m10");
+  const badActive = normalizeActiveSlots(["p10", "m15"], ["p10"]);
+  check(G, "未學主動技槽清空並報告", badActive.slots[1] === null && badActive.repairs.length === 1);
+  check(G, "滿格入新招換走第一格",
+    toggleActiveSlot(["p10", "m10"], "r10").join(",") === "r10,m10");
+  check(G, "再撳已入槽卸下", toggleActiveSlot(["p10", null], "p10")[0] === null);
+  // 天賦：點數推導、斷鏈、超點、Keystone 上限
+  check(G, "天賦點推導（Lv.5＋結 2 案 = 4）", talentPointsTotal(5, 2) === 4);
+  check(G, "天賦共 12 個 3 系×4", TALENTS.length === 12);
+  const chain = normalizeTalents(["t-clue-nose", "t-scene-restore"], [], 10);
+  check(G, "斷鏈天賦清走（欠第 2 層）",
+    chain.unlocked.join(",") === "t-clue-nose" && chain.repairs.length > 0);
+  const over = normalizeTalents(
+    ["t-clue-nose", "t-cross-notes", "t-scene-restore"], [], 2,
+  );
+  check(G, "超點數由高層退回", over.unlocked.length === 2 && !over.unlocked.includes("t-scene-restore"));
+  const ks = normalizeTalents(
+    ["t-clue-nose", "t-cross-notes", "t-scene-restore", "t-truth-instinct",
+     "t-alley-feet", "t-cover-hand", "t-startle", "t-no-retreat"],
+    ["t-truth-instinct", "t-no-retreat", "t-clue-nose", "t-alley-feet"],
+    10,
+  );
+  check(G, "Keystone 最多 1＋裝備最多 3",
+    ks.equipped.length === 3 && ks.equipped.filter((id) => id === "t-truth-instinct" || id === "t-no-retreat").length === 1,
+    ks.equipped.join(","));
+  check(G, "裝第二個 Keystone 被拒",
+    toggleEquippedTalent(["t-truth-instinct"], ["t-truth-instinct", "t-no-retreat"], "t-no-retreat") === null);
+  check(G, "未解鎖天賦裝唔到", toggleEquippedTalent([], [], "t-clue-nose") === null);
+  // 接駁檢查（源碼）：存檔欄位、結算接線、分頁齊
+  const appSrc = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  check(
+    G,
+    "App 接駁齊（四槽／配裝／天賦欄位＋結算＋分頁）",
+    appSrc.includes("equippedSlots: EquippedSlots") &&
+      appSrc.includes("activeSlots") &&
+      appSrc.includes("equippedTalents") &&
+      appSrc.includes('hasTalent(game, "t-truth-instinct")') &&
+      appSrc.includes("成長清單") &&
+      appSrc.includes("裝備四槽"),
+  );
+}
+
+// ============================================================
+if (failures.length > 0) {
+  console.error(`✗ 基線 harness：${passed} 項通過，${failures.length} 項失敗`);
+  for (const f of failures) console.error(`  ✗ ${f}`);
+  process.exit(1);
+}
+console.log(`✓ 基線 harness 全部通過（${passed} 項）：A2 夾位／A1 鏡頭／α 拾取／標題安全區／主線 B／成長系統`);
