@@ -17,6 +17,7 @@ import {
   NIGHT_FOG,
   sharedTexture,
 } from "./look";
+import type { BattleBand, BattleCover, BattleZone } from "./battleRules";
 // 主角黑貓用返原本 3D 模型（幾何砌、職業配件、腳步尾巴動畫）；
 // 怨靈維持生成 sprite，案件場景生成圖做遠景背景板，粒子光效做氛圍。
 import ghostSpriteImg from "../assets/ghost-sprite.webp";
@@ -63,15 +64,8 @@ function sparklePoints(count: number, color: number, radius: number, height: num
 // 3D 戰鬥場景：黑貓同怨靈喺霓虹街道對峙，玩家自由走位（搖桿／WASD／拖動視角），
 // 距離分近／中／遠三段，竹棚同電車站係掩體。回合招式同真相推理照舊喺 App 度判，
 // 呢度只負責場景、走位同回報當前站位（band + cover），俾招式效果跟站位變。
-export type BattleBand = "near" | "mid" | "far";
-export type BattleCover = "none" | "scaffold" | "tram";
-export interface BattleZone {
-  band: BattleBand;
-  cover: BattleCover;
-  dist: number;
-  /** 炸毛預警窗口（蓄力爆發且怨靈條 ≥70）：撲擊打斷／探線索加成 */
-  warning?: boolean;
-}
+// 站位型別喺 game/battleRules.ts（規則同型別同一處，v0.9.11）；
+export type { BattleBand, BattleCover, BattleZone } from "./battleRules";
 
 export const BATTLE_PRESETS: Record<string, { x: number; z: number }> = {
   near: { x: 0, z: 0 },

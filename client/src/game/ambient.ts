@@ -4,6 +4,8 @@
 // 唔會突然大聲嚇親玩家；切後台自動 suspend，返嚟先 resume。
 // 音量刻意壓低：環境音係底，意圖預告同掉落音效永遠行先。
 
+import type { EnemyIntent, Rarity } from "./content";
+
 export type AmbientScene = "off" | "street" | "spirit" | "battle" | "menu";
 
 export const AMBIENT_LEVELS: Record<
@@ -302,6 +304,104 @@ export function playFirstCaseCue(
       tone(1760, 0.09, 0.24, "square", 0.018);
       tone(2093, 0.2, 0.34, "sine", 0.02);
     }
+  } catch {
+    /* 音效開唔到唔影響遊戲 */
+  }
+}
+
+// ---------- 提示音效（v0.9.11 由 App.tsx 搬入，邏輯不變）----------
+// 意圖預告音效（顏色＋形狀＋聲音三合一）：WebAudio 合成，唔使音檔
+let audioCtx: AudioContext | null = null;
+export function playIntentCue(intent: EnemyIntent, enabled: boolean) {
+  if (!enabled || typeof window === "undefined") return;
+  try {
+    audioCtx = ensureAudioContext();
+    if (!audioCtx) return;
+    if (audioCtx.state === "suspended") void audioCtx.resume();
+    const t0 = audioCtx.currentTime;
+    const tone = (freq: number, at: number, dur: number, type: OscillatorType, slideTo?: number) => {
+      if (!audioCtx) return;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t0 + at);
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + at + dur);
+      gain.gain.setValueAtTime(0.0001, t0 + at);
+      gain.gain.exponentialRampToValueAtTime(0.045, t0 + at + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + at + dur);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t0 + at);
+      osc.stop(t0 + at + dur + 0.05);
+    };
+    if (intent === "burst") { tone(880, 0, 0.12, "square"); tone(880, 0.16, 0.12, "square"); }
+    else if (intent === "veil") tone(392, 0, 0.35, "triangle", 196);
+    else if (intent === "drain") tone(196, 0, 0.4, "sawtooth", 130);
+    else tone(330, 0, 0.18, "sine");
+  } catch {
+    /* 音效開唔到唔影響遊戲 */
+  }
+}
+
+// 稀有度音效（顏色＋聲音一齊分級，唔使睇字都知出咗咩級）：
+// 街坊日常一聲低音、夜巡法器兩聲上行、傳聞遺物四音琶音加閃爍尾音。
+// 掉落到手同辨識揭曉都播；分解係硬幣聲。全部 WebAudio 合成，唔使音檔。
+export function playDropCue(rarity: Rarity, enabled: boolean) {
+  if (!enabled || typeof window === "undefined") return;
+  try {
+    audioCtx = ensureAudioContext();
+    if (!audioCtx) return;
+    if (audioCtx.state === "suspended") void audioCtx.resume();
+    const t0 = audioCtx.currentTime;
+    const tone = (freq: number, at: number, dur: number, type: OscillatorType, vol = 0.05) => {
+      if (!audioCtx) return;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t0 + at);
+      gain.gain.setValueAtTime(0.0001, t0 + at);
+      gain.gain.exponentialRampToValueAtTime(vol, t0 + at + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + at + dur);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t0 + at);
+      osc.stop(t0 + at + dur + 0.05);
+    };
+    if (rarity === "common") {
+      tone(523, 0, 0.16, "sine");
+    } else if (rarity === "rare") {
+      tone(659, 0, 0.16, "sine");
+      tone(880, 0.12, 0.24, "sine");
+    } else {
+      tone(784, 0, 0.18, "triangle", 0.06);
+      tone(988, 0.11, 0.18, "triangle", 0.06);
+      tone(1175, 0.22, 0.22, "triangle", 0.06);
+      tone(1568, 0.34, 0.42, "sine", 0.055);
+      try { navigator.vibrate?.([30, 40, 60]); } catch { /* 唔支援就算 */ }
+    }
+  } catch {
+    /* 音效開唔到唔影響遊戲 */
+  }
+}
+
+export function playDismantleCue(enabled: boolean) {
+  if (!enabled || typeof window === "undefined") return;
+  try {
+    audioCtx = ensureAudioContext();
+    if (!audioCtx) return;
+    if (audioCtx.state === "suspended") void audioCtx.resume();
+    const t0 = audioCtx.currentTime;
+    [1319, 1760].forEach((freq, i) => {
+      if (!audioCtx) return;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "square";
+      osc.frequency.setValueAtTime(freq, t0 + i * 0.07);
+      gain.gain.setValueAtTime(0.0001, t0 + i * 0.07);
+      gain.gain.exponentialRampToValueAtTime(0.022, t0 + i * 0.07 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.07 + 0.14);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t0 + i * 0.07);
+      osc.stop(t0 + i * 0.07 + 0.2);
+    });
   } catch {
     /* 音效開唔到唔影響遊戲 */
   }

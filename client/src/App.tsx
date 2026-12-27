@@ -21,7 +21,6 @@ import {
   WEAKNESS_LABEL,
   xpForLevel,
   type ClassId,
-  type EnemyIntent,
   type FirstCaseChoiceId,
   type LocationDef,
   type Rarity,
@@ -35,7 +34,6 @@ import {
   TALENT_FAMILIES,
   equippedIds,
   growthInventory,
-  growthValidationIssues,
   isEquippedId,
   talentById,
   talentPointsTotal,
@@ -53,8 +51,6 @@ import {
   advanceAtb,
   armCooldown,
   CURRENT_SAVE_VERSION,
-  duplicateIds,
-  missingRefs,
   frameDeltaSeconds,
   LOOP_CLEAR_STREAK,
   LOOP_DETAILS,
@@ -69,18 +65,19 @@ import {
   streetEventSchedule,
   tryAcquireCooldown,
   type ActionResult,
-  type ActionSuccess,
   type LoopRound,
 } from "./game/engine";
 import { World3D, type WorldMarker } from "./game/World3D";
 import { CHANGELOG, GAME_VERSION } from "./game/changelog";
 import {
-  ensureAudioContext,
+  playDismantleCue,
+  playDropCue,
   playFirstCaseCue,
+  playIntentCue,
   setAmbientScene,
   unlockAmbient,
 } from "./game/ambient";
-import { Battle3D, BATTLE_PRESETS, type BattleZone } from "./game/Battle3D";
+import { Battle3D, BATTLE_PRESETS } from "./game/Battle3D";
 import { CASE_POS, COLLECTIBLES, SIDE_QUESTS, STREET_EVENTS, isCoreQuest, type SideQuestDef, type StreetEventDef } from "./game/quests";
 import {
   applyMainlineBFact,
@@ -125,11 +122,7 @@ import {
 import {
   BAG_CAPACITY,
   DEDUCTION_THRESHOLDS,
-  DISMANTLE_BASE,
-  DISMANTLE_PER_LEVEL,
   DROP_PITY_MAX,
-  EQUIP_FAMILY_SCALE,
-  EQUIP_FAMILY_WEIGHT,
   FOCUS_MAX,
   TRAM_PERIOD,
 } from "./game/balance";
@@ -157,11 +150,60 @@ import {
   type ServerSaveTransport,
   type SlotInfo,
 } from "./game/saveGateway";
+import {
+  EQUIP_SETS,
+  applyDrop,
+  bagCount,
+  caseDropChance,
+  clearBackpack,
+  clearBackpackPreview,
+  compareVerdict,
+  dismantleEquipment,
+  dismantleUnidentified,
+  dismantleValue,
+  dropResultText,
+  equipEffectText,
+  identifyEquipment,
+  pickDropId,
+  quickDropChance,
+  toggleEquipLock,
+  type DropResult,
+} from "./game/equipment";
+import {
+  clamp100,
+  derivedStats,
+  gainXp,
+  grantAction,
+  hkToday,
+  rand,
+} from "./game/progression";
+import {
+  ALERT_LABEL,
+  ALERT_PHASE,
+  alertMods,
+  alertPhaseFor,
+  counterRange,
+  effectiveAlert,
+  enterAlertCooldown,
+  fmtRange,
+  intentFor,
+  interruptsBurst,
+  investigateChance,
+  layeredHint,
+  maybeFirstChoiceBeat,
+  sootheChance,
+  tramPassTurn,
+  type Battle,
+  type BattleZone,
+} from "./game/battleRules";
+import { contentIdIssues as contentIdIssuesFor } from "./game/contentCheck";
 
-// 穩定收口（v0.9.10）：存檔模型／遷移喺 game/save.ts、街道內容
+// 穩定收口（v0.9.10–v0.9.11）：存檔模型／遷移喺 game/save.ts、街道內容
 // 喺 game/streetContent.ts、第一案邏輯喺 game/firstCase.ts、
-// 數值喺 game/balance.ts、存檔 I/O 單一出口喺 game/saveGateway.ts。
-// 下面 re-export 保持舊 import 路徑唔斷（外部 AI／測試照舊搵到）。
+// 數值喺 game/balance.ts、存檔 I/O 單一出口喺 game/saveGateway.ts、
+// 裝備／掉落喺 game/equipment.ts、成長結算喺 game/progression.ts、
+// 戰鬥規則喺 game/battleRules.ts、內容檢查喺 game/contentCheck.ts。
+// App 只留畫面同狀態機接駁；下面 re-export 保持舊 import 路徑唔斷。
 export {
   migrate,
   migrateWithReport,
@@ -171,6 +213,22 @@ export {
 } from "./game/save";
 export type { GameState, SaveOpenDetailed, SaveOpenResult } from "./game/save";
 export { BAG_CAPACITY } from "./game/balance";
+export {
+  EQUIP_EFFECT,
+  EQUIP_SETS,
+  applyDrop,
+  bagCount,
+  clearBackpack,
+  clearBackpackPreview,
+  compareVerdict,
+  dismantleEquipment,
+  dismantleUnidentified,
+  dismantleValue,
+  equipEffectText,
+  equipWeightedScore,
+  identifyEquipment,
+  toggleEquipLock,
+} from "./game/equipment";
 export type { SlotInfo } from "./game/saveGateway";
 
 /** server 存檔 transport：全 App 唯一接駁 server action 嘅地方，
@@ -226,1033 +284,12 @@ const LOC_IMAGES: Record<string, string> = {
   tuenmun: tuenmunImg,
 };
 
-// ---------- 裝備套裝／效果比較／背包 ----------
-// 套裝：集齊一對就生效，唔使裝備（derivedStats 同 UI 共用呢張表，
-// 唔會顯示一套計另一套）。分解其中一件，套裝即刻失效，UI 會寫明。
-export const EQUIP_SETS = [
-  { id: "set-nightwatch", name: "守夜套裝", items: ["torch", "amulet"], bonusText: "膽量 +3", fx: { courage: 3, knowledge: 0, luck: 0 } },
-  { id: "set-archive", name: "檔案套裝", items: ["newspaper", "compass"], bonusText: "知識 +2", fx: { courage: 0, knowledge: 2, luck: 0 } },
-  { id: "set-neighbour", name: "街坊套裝", items: ["menu", "old-ticket"], bonusText: "運氣 +2", fx: { courage: 0, knowledge: 0, luck: 2 } },
-  { id: "set-longroad", name: "城寨長路套裝", items: ["city-key", "bookmark"], bonusText: "膽量 +2、知識 +2", fx: { courage: 2, knowledge: 2, luck: 0 } },
-] as const;
-
-/** 每件裝備嘅實際效果（跟強化等級）：掉落即時比較同裝備欄共用，
- *  數字必須同戰鬥結算嗰啲式一致，唔可以顯示一套打另一套。 */
-export const EQUIP_EFFECT: Record<string, { family: string; value: (lv: number) => number; text: (lv: number) => string }> = {
-  "old-ticket": { family: "運氣", value: (lv) => 1 + lv, text: (lv) => `運氣 +${1 + lv}` },
-  compass: { family: "知識", value: (lv) => 1 + lv, text: (lv) => `知識 +${1 + lv}` },
-  amulet: { family: "膽量", value: (lv) => 2 + lv, text: (lv) => `膽量上限 +${2 + lv}` },
-  torch: { family: "攻擊", value: (lv) => 3 + lv * 2, text: (lv) => `攻擊傷害 +${3 + lv * 2}` },
-  newspaper: { family: "調查", value: (lv) => 10 + lv * 4, text: (lv) => `調查成功率 +${10 + lv * 4}%` },
-  menu: { family: "安撫", value: (lv) => 10 + lv * 4, text: (lv) => `安撫成功率 +${10 + lv * 4}%` },
-  postcard: { family: "知識", value: (lv) => 1 + lv, text: (lv) => `知識 +${1 + lv}` },
-  "city-key": { family: "特殊技", value: () => 1, text: () => "特殊技次數 +1" },
-  bookmark: { family: "推理", value: () => 6, text: () => "推理答啱真相額外 +6" },
-  "paper-phone": { family: "結案幣", value: (lv) => 10 + lv * 2, text: (lv) => `結案夜巡幣 +${10 + lv * 2}%` },
-  "tram-bell": { family: "安撫", value: (lv) => 8 + lv * 2, text: (lv) => `安撫成功率 +${8 + lv * 2}%` },
-  "neon-lamp": { family: "攻擊", value: (lv) => 5 + lv * 2, text: (lv) => `攻擊傷害 +${5 + lv * 2}` },
-};
-
-export function equipEffectText(id: string, lv: number): string {
-  return EQUIP_EFFECT[id]?.text(lv) ?? EQUIPMENT.find((e) => e.id === id)?.bonus ?? "";
-}
-
-/**
- * 裝備加權評分：唔同用途唔可以直接比數字，先按用途基準歸一
- * 並用平方根壓縮（後期強化唔會爆分），再乘用途權重
- * （調查／推理喺呢隻遊戲最值錢），加稀有度、強化
- * 同套裝協同。分數只係建議，唔取代玩家打法；同用途比較仍然
- * 用返實際效果差，唔會俾加權分呃。
- */
-// 用途歸一化／權重數值喺 game/balance.ts（EQUIP_FAMILY_SCALE／WEIGHT）
-export function equipWeightedScore(id: string, lv: number, ownedIds: string[] = []): number {
-  const def = EQUIPMENT.find((e) => e.id === id);
-  const effect = EQUIP_EFFECT[id];
-  if (!def || !effect) return 0;
-  const scale = EQUIP_FAMILY_SCALE[effect.family] ?? 1;
-  const weight = EQUIP_FAMILY_WEIGHT[effect.family] ?? 1;
-  const rarityBonus = def.rarity === "legendary" ? 5 : def.rarity === "rare" ? 2 : 0;
-  const set = EQUIP_SETS.find((x) => (x.items as readonly string[]).includes(id));
-  const setMatesOwned = set
-    ? set.items.filter((item) => item !== id && ownedIds.includes(item)).length
-    : 0;
-  const setBonus = setMatesOwned > 0 ? 3 : 0;
-  return Math.round(
-    (Math.sqrt(effect.value(lv) / scale) * weight * 10 + rarityBonus + lv * 0.7 + setBonus) * 10,
-  ) / 10;
-}
-
-/** 即時比較結論：同用途先判強弱，唔同用途老實講睇打法，唔扮有客觀答案 */
-export function compareVerdict(
-  candidateId: string,
-  candidateLv: number,
-  equippedId: string | null,
-  equippedLv: number,
-  ownedIds: string[] = [],
-): string {
-  const candidateScore = equipWeightedScore(candidateId, candidateLv, ownedIds);
-  if (!equippedId)
-    return `而家未裝備任何嘢，裝上即刻生效（加權分 ${candidateScore}）。`;
-  if (candidateId === equippedId) return `就係而家裝備緊嗰件（加權分 ${candidateScore}）。`;
-  const a = EQUIP_EFFECT[candidateId];
-  const b = EQUIP_EFFECT[equippedId];
-  if (!a || !b) return "唔同用途，睇你打法揀。";
-  const equippedScore = equipWeightedScore(equippedId, equippedLv, ownedIds);
-  if (a.family !== b.family) {
-    const diff = Math.round((candidateScore - equippedScore) * 10) / 10;
-    if (diff >= 2)
-      return `唔同用途（${a.family} vs ${b.family}），加權分 ${candidateScore} 對 ${equippedScore}，呢件整體較值，建議換上；鍾意原本打法就保留。`;
-    if (diff <= -2)
-      return `唔同用途（${a.family} vs ${b.family}），加權分 ${candidateScore} 對 ${equippedScore}，現裝備整體較值，呢件留嚟套裝或者分解。`;
-    return `唔同用途（${a.family} vs ${b.family}），加權分 ${candidateScore} 對 ${equippedScore} 好接近，睇你打法：查真相、安撫定硬打。`;
-  }
-  const diff = a.value(candidateLv) - b.value(equippedLv);
-  if (diff > 0) return `同係${a.family}，呢件勁 ${diff}（加權分 ${candidateScore} 對 ${equippedScore}），值得換上。`;
-  if (diff < 0) return `同係${a.family}，呢件弱 ${-diff}（加權分 ${candidateScore} 對 ${equippedScore}），留嚟分解或者等強化。`;
-  return `同係${a.family}，效果打和（加權分 ${candidateScore} 對 ${equippedScore}），睇套裝同稀有度揀。`;
-}
-
-/** 背包格數：已擁有 + 未辨識一齊計。12 件裝備得 10 格，
- *  逼玩家揀邊啲套裝留低；圖鑑記錄（everOwned）唔受分解影響。 */
-// BAG_CAPACITY 喺 game/balance.ts（上面 re-export 保持舊路徑）
-export function bagCount(g: Pick<GameState, "equipment" | "unidentified">): number {
-  return g.equipment.length + g.unidentified.length;
-}
-
-/** 分解換幣：稀有度打底，強化等級每級 +10（強化咗嘅唔會白分解） */
-export function dismantleValue(rarity: Rarity, lv: number): number {
-  return DISMANTLE_BASE[rarity] + lv * DISMANTLE_PER_LEVEL;
-}
-
-/** 辨識未辨識裝備（免費）：揭曉入袋，多出嘅份數轉強化，
- *  滿級多出嘅份數換幣；傳聞遺物自動鎖定；未裝備任何嘢就自動裝上。 */
-export function identifyEquipment(
-  state: GameState,
-  equipId: string,
-): { state: GameState; coins: number; level: number } | null {
-  const copies = state.unidentified.filter((id) => id === equipId).length;
-  const def = EQUIPMENT.find((e) => e.id === equipId);
-  if (!def || copies === 0 || state.equipment.includes(equipId)) return null;
-  const level = Math.min(5, copies - 1);
-  const excess = Math.max(0, copies - 1 - 5);
-  const coins = excess * RARITY_LABEL[def.rarity].dupCoins;
-  return {
-    state: {
-      ...state,
-      unidentified: state.unidentified.filter((id) => id !== equipId),
-      equipment: [...state.equipment, equipId],
-      equipLevels: level > 0 ? { ...state.equipLevels, [equipId]: level } : state.equipLevels,
-      equippedSlots: (() => {
-        const slot = EQUIP_SLOT[equipId];
-        return slot && state.equippedSlots[slot] === null
-          ? { ...state.equippedSlots, [slot]: equipId }
-          : state.equippedSlots;
-      })(),
-      equipped:
-        state.equipped ??
-        (EQUIP_SLOT[equipId] && state.equippedSlots[EQUIP_SLOT[equipId]!] === null
-          ? equipId
-          : state.equipped),
-      lockedEquipment:
-        def.rarity === "legendary" && !state.lockedEquipment.includes(equipId)
-          ? [...state.lockedEquipment, equipId]
-          : state.lockedEquipment,
-      everOwned: state.everOwned.includes(equipId) ? state.everOwned : [...state.everOwned, equipId],
-      coins: state.coins + coins,
-    },
-    coins,
-    level,
-  };
-}
-
-/** 分解一件已擁有裝備：裝備中同鎖定嘅分解唔到（保護，唔會誤刪） */
-export function dismantleEquipment(
-  state: GameState,
-  equipId: string,
-): { state: GameState; coins: number } | null {
-  const def = EQUIPMENT.find((e) => e.id === equipId);
-  if (!def || !state.equipment.includes(equipId)) return null;
-  if (isEquippedId(state.equippedSlots, equipId) || state.lockedEquipment.includes(equipId)) return null;
-  const coins = dismantleValue(def.rarity, state.equipLevels[equipId] ?? 0);
-  const equipLevels = { ...state.equipLevels };
-  delete equipLevels[equipId];
-  return {
-    state: {
-      ...state,
-      equipment: state.equipment.filter((id) => id !== equipId),
-      equipLevels,
-      coins: state.coins + coins,
-    },
-    coins,
-  };
-}
-
-/** 分解未辨識裝備（唔辨識都分解得，成疊份數一齊換幣） */
-export function dismantleUnidentified(
-  state: GameState,
-  equipId: string,
-): { state: GameState; coins: number; copies: number } | null {
-  const def = EQUIPMENT.find((e) => e.id === equipId);
-  const copies = state.unidentified.filter((id) => id === equipId).length;
-  if (!def || copies === 0) return null;
-  const coins = dismantleValue(def.rarity, 0) * copies;
-  return {
-    state: {
-      ...state,
-      unidentified: state.unidentified.filter((id) => id !== equipId),
-      coins: state.coins + coins,
-    },
-    coins,
-    copies,
-  };
-}
-
-/** 一鍵分解／清背包：分解全部未鎖定、未裝備嘅裝備同未辨識裝備；
- *  rarityFilter 有值就只分解嗰級（一鍵分解街坊日常），冇值就清背包。 */
-export function clearBackpack(
-  state: GameState,
-  rarityFilter?: Rarity,
-): { state: GameState; count: number; coins: number } {
-  let next = state;
-  let count = 0;
-  let coins = 0;
-  for (const id of [...state.equipment]) {
-    const def = EQUIPMENT.find((e) => e.id === id);
-    if (!def || (rarityFilter && def.rarity !== rarityFilter)) continue;
-    const r = dismantleEquipment(next, id);
-    if (r) { next = r.state; count += 1; coins += r.coins; }
-  }
-  for (const id of [...new Set(state.unidentified)]) {
-    const def = EQUIPMENT.find((e) => e.id === id);
-    if (!def || (rarityFilter && def.rarity !== rarityFilter)) continue;
-    const r = dismantleUnidentified(next, id);
-    if (r) { next = r.state; count += r.copies; coins += r.coins; }
-  }
-  return { state: next, count, coins };
-}
-
-/** 預覽一鍵分解／清背包會分解幾多件換幾多幣（撳之前睇清楚） */
-export function clearBackpackPreview(
-  state: GameState,
-  rarityFilter?: Rarity,
-): { count: number; coins: number; protectedCount: number } {
-  const r = clearBackpack(state, rarityFilter);
-  const protectedCount =
-    state.equipment.filter(
-      (id) => isEquippedId(state.equippedSlots, id) || state.lockedEquipment.includes(id),
-    ).length;
-  return { count: r.count, coins: r.coins, protectedCount };
-}
-
-export function toggleEquipLock(state: GameState, equipId: string): GameState {
-  if (!state.equipment.includes(equipId)) return state;
-  return {
-    ...state,
-    lockedEquipment: state.lockedEquipment.includes(equipId)
-      ? state.lockedEquipment.filter((id) => id !== equipId)
-      : [...state.lockedEquipment, equipId],
-  };
-}
-
-/** 內容資料 ID 一致性檢查：id 唔重複、互相引用嘅 id 全部存在。
- *  內容改版加新案件／支線嗰陣，引用錯 id 會喺呢度現形，
- *  唔使等玩家存檔讀到幽靈引用先知。空陣列 = 全部一致。 */
+/** 內容資料 ID 一致性檢查（實作喺 game/contentCheck.ts，
+ *  場景圖 id 由呢度傳入；空陣列 = 全部一致）。 */
 export function contentIdIssues(): string[] {
-  const issues: string[] = [];
-  const locIds = new Set(LOCATIONS.map((l) => l.id));
-  const questIds = new Set(SIDE_QUESTS.map((q) => q.id));
-  const equipIds = new Set(EQUIPMENT.map((e) => e.id));
-  const companionIds = new Set(COMPANIONS.map((c) => c.id));
-  const classIds = new Set(CLASSES.map((c) => c.id));
-  const dupCheck = (label: string, list: readonly { id: string }[]) => {
-    const dup = duplicateIds(list.map((x) => x.id));
-    if (dup.length > 0) issues.push(`${label} id 重複：${dup.join("、")}`);
-  };
-  dupCheck("案件", LOCATIONS);
-  dupCheck("技能", SKILLS);
-  dupCheck("裝備", EQUIPMENT);
-  dupCheck("支線", SIDE_QUESTS);
-  dupCheck("收集點", COLLECTIBLES);
-  dupCheck("街頭事件", STREET_EVENTS);
-  dupCheck("關鍵抉擇", KEY_CHOICES);
-  dupCheck("配角", COMPANIONS);
-  dupCheck("異變", ANOMALIES);
-  dupCheck("巡夜錨點", PATROL_ANCHORS);
-  dupCheck("線索連線", DEDUCTION_LINKS);
-  dupCheck("夜巡筆記碎片", NOTE_FRAGMENTS);
-  // α 拾取防回歸：筆記碎片唔准貼住支線街坊（互動優先帶寬
-  // 1.5 米內會搶掣）或者互相重疊，唔好再出拾起掣唔觸發。
-  for (const n of NOTE_FRAGMENTS) {
-    for (const q of SIDE_QUESTS) {
-      if (Math.hypot(n.x - q.pos.x, n.z - q.pos.z) <= 1.5)
-        issues.push(`夜巡筆記碎片「${n.title}」太貼支線「${q.title}」，互動掣會搶位`);
-    }
-    for (const other of NOTE_FRAGMENTS) {
-      if (other.id > n.id && Math.hypot(n.x - other.x, n.z - other.z) <= 3)
-        issues.push(`夜巡筆記碎片「${n.title}」同「${other.title}」太接近`);
-    }
-  }
-  // 主線 B 三個點唔准貼住支線／案件／筆記（互動半徑 4.6 米，
-  // 貼太近會搶掣，α 嗰課唔好重演喺主線上面）。
-  for (const p of [MAINLINE_B_CH1.board, MAINLINE_B_CH1.lost, MAINLINE_B_CH1.echo]) {
-    for (const q of SIDE_QUESTS) {
-      if (Math.hypot(p.x - q.pos.x, p.z - q.pos.z) <= 4.5)
-        issues.push(`主線 B「${p.label}」太貼支線「${q.title}」，互動掣會搶位`);
-    }
-    for (const loc of LOCATIONS) {
-      const cp = CASE_POS[loc.id];
-      if (cp && Math.hypot(p.x - cp.x, p.z - cp.z) <= 4.5)
-        issues.push(`主線 B「${p.label}」太貼案件「${loc.name}」，互動掣會搶位`);
-    }
-    for (const n of NOTE_FRAGMENTS) {
-      if (Math.hypot(p.x - n.x, p.z - n.z) <= 4.5)
-        issues.push(`主線 B「${p.label}」太貼筆記碎片「${n.title}」，互動掣會搶位`);
-    }
-  }
-  const refCheck = (label: string, refs: readonly (string | undefined)[], known: ReadonlySet<string>) => {
-    const missing = missingRefs(refs, known);
-    if (missing.length > 0) issues.push(`${label}引用唔存在嘅 id：${missing.join("、")}`);
-  };
-  refCheck("案件證詞支線", LOCATIONS.map((l) => l.testimonyQuestId), questIds);
-  refCheck("案件掉落裝備", LOCATIONS.map((l) => l.dropId), equipIds);
-  refCheck("案件座標", LOCATIONS.map((l) => (CASE_POS[l.id] ? l.id : `欠座標:${l.id}`)), locIds);
-  refCheck("案件場景圖", LOCATIONS.map((l) => (LOC_IMAGES[l.id] ? l.id : `欠場景圖:${l.id}`)), locIds);
-  refCheck("關鍵抉擇案件", KEY_CHOICES.map((k) => k.locId), locIds);
-  refCheck("關鍵抉擇配角", KEY_CHOICES.map((k) => k.companionId), companionIds);
-  refCheck("配角支線", COMPANIONS.flatMap((c) => c.questIds), questIds);
-  refCheck("配角案件", COMPANIONS.flatMap((c) => c.caseIds), locIds);
-  refCheck("支線前置", SIDE_QUESTS.map((q) => q.requiresQuestId), questIds);
-  refCheck("支線回扣案件", SIDE_QUESTS.map((q) => q.echoCaseId), locIds);
-  refCheck("支線職業", SIDE_QUESTS.map((q) => q.classId), classIds);
-  refCheck(
-    "支線獎勵裝備",
-    SIDE_QUESTS.flatMap((q) => [
-      ...q.choices.map((c) => c.equipmentId),
-      q.collectReward?.equipmentId,
-    ]),
-    equipIds,
-  );
-  refCheck("收集點支線", COLLECTIBLES.map((c) => c.questId), questIds);
-  refCheck("技能職業", SKILLS.map((k) => k.classId), classIds);
-  for (const b of SKILL_BRANCHES) {
-    const nodes = SKILLS.filter((k) => k.classId === b.classId && k.branch === b.branch);
-    const tiers = nodes.map((n) => n.tier).sort((x, y) => x - y).join(",");
-    if (tiers !== "1,2,3,4,5")
-      issues.push(`技能分支「${b.branch}」層數唔齊（${tiers || "冇節點"}）`);
-  }
-  // 分支逐一走查（Claude）：每個分支都要有出口、每個選項都要行得通——
-  // 推理／規律題正確選項喺範圍內、支線／每日／電車分支每個選擇都有
-  // 結果文字（揀完有得返出嚟）、裝備全部有稀有度同來源（掉落池攞得到）。
-  for (const loc of LOCATIONS) {
-    for (const [i, d] of loc.deductions.entries()) {
-      if (d.options.length < 2 || d.correctIndex < 0 || d.correctIndex >= d.options.length)
-        issues.push(`案件「${loc.name}」推理 ${i + 1} 選項或正確答案唔成立`);
-    }
-    const nr = loc.nightRule;
-    if (nr.options.length < 2 || nr.correctIndex < 0 || nr.correctIndex >= nr.options.length)
-      issues.push(`案件「${loc.name}」夜間規律題選項或正確答案唔成立`);
-    if (loc.clues.length === 0) issues.push(`案件「${loc.name}」冇線索，調查分支無出口`);
-  }
-  const choiceCheck = (
-    label: string,
-    choices: readonly { label: string; outcome: string }[],
-  ) => {
-    if (choices.length === 0) issues.push(`${label}冇任何選擇，分支無出口`);
-    for (const c of choices) {
-      if (!c.label.trim() || !c.outcome.trim())
-        issues.push(`${label}有選擇欠標籤或結果文字`);
-    }
-  };
-  for (const q of SIDE_QUESTS) choiceCheck(`支線「${q.title}」`, q.choices);
-  for (const d of DAILY_EVENTS) choiceCheck(`每日事件「${d.title}」`, d.choices);
-  for (const [phase, branch] of Object.entries(TRAM_BRANCHES))
-    choiceCheck(`電車分支「${phase}」`, branch.choices);
-  for (const e of EQUIPMENT) {
-    if (!RARITY_LABEL[e.rarity]) issues.push(`裝備「${e.name}」稀有度唔成立`);
-    if (!e.source.trim()) issues.push(`裝備「${e.name}」冇來源說明，玩家唔知邊度掉`);
-    if (!EQUIP_EFFECT[e.id]) issues.push(`裝備「${e.name}」冇效果比較資料，掉落卡比較唔到`);
-  }
-  refCheck("套裝裝備", EQUIP_SETS.flatMap((s) => [...s.items]), equipIds);
-  // 成長盤點驗證：69 項分類齊全、冇死節點、四槽唔疊加爆數值
-  issues.push(
-    ...growthValidationIssues(
-      Object.fromEntries(Object.entries(EQUIP_EFFECT).map(([id, e]) => [id, e.family])),
-    ),
-  );
-  refCheck("線索連線案件", DEDUCTION_LINKS.map((l) => l.locId), locIds);
-  for (const link of DEDUCTION_LINKS) {
-    const loc = LOCATIONS.find((l) => l.id === link.locId);
-    if (!loc) continue;
-    const [a, b] = link.clues;
-    if (a === b || a < 0 || b < 0 || a >= loc.clues.length || b >= loc.clues.length)
-      issues.push(`線索連線「${link.title}」線索 index 唔成立（${a},${b}）`);
-    if (!link.insight.trim()) issues.push(`線索連線「${link.title}」欠檔案註解`);
-  }
-  for (const loc of LOCATIONS) {
-    const n = DEDUCTION_LINKS.filter((l) => l.locId === loc.id).length;
-    if (n !== 2) issues.push(`案件「${loc.name}」線索連線要有 2 對，而家 ${n} 對`);
-  }
-  if (LOOP_DETAILS.length < 6) issues.push("尾班車循環細節太少，場景會重複到悶");
-  dupCheck("尾班車循環細節", LOOP_DETAILS);
-  for (const d of LOOP_DETAILS) {
-    if (d.normal === d.anomaly || !d.tell.trim())
-      issues.push(`尾班車循環細節「${d.id}」正常／異常版本分唔開或者欠講解`);
-  }
-  // 第一案垂直切片規格鎖定：五段節奏、3 調查位、2 靈視、2 選擇、2 結果。
-  if (FIRST_CASE_SLICE.stages.length !== 5)
-    issues.push(`第一案節奏要有 5 段，而家 ${FIRST_CASE_SLICE.stages.length} 段`);
-  dupCheck("第一案段落", FIRST_CASE_SLICE.stages);
-  for (const stage of FIRST_CASE_SLICE.stages) {
-    if (!stage.label.trim() || !stage.goal.trim())
-      issues.push(`第一案段落「${stage.id}」欠名稱或目標`);
-  }
-  if (!locIds.has(FIRST_CASE_SLICE.caseId))
-    issues.push(`第一案垂直切片引用唔存在嘅案件：${FIRST_CASE_SLICE.caseId}`);
-  if (FIRST_CASE_SLICE.spots.length !== 3)
-    issues.push(`第一案垂直切片要有 3 個調查位，而家 ${FIRST_CASE_SLICE.spots.length} 個`);
-  if (FIRST_CASE_SLICE.spirit.length !== 2)
-    issues.push(`第一案垂直切片要有 2 次靈視，而家 ${FIRST_CASE_SLICE.spirit.length} 次`);
-  if (FIRST_CASE_SLICE.choices.length !== 2)
-    issues.push(`第一案垂直切片要有 2 個選擇，而家 ${FIRST_CASE_SLICE.choices.length} 個`);
-  dupCheck("第一案調查位", FIRST_CASE_SLICE.spots);
-  dupCheck("第一案靈視", FIRST_CASE_SLICE.spirit);
-  dupCheck("第一案選擇", FIRST_CASE_SLICE.choices);
-  for (const spot of FIRST_CASE_SLICE.spots) {
-    if (!spot.label.trim() || !spot.guideLabel.trim() || !spot.action.trim() || !spot.clueTitle.trim() || !spot.clue.trim())
-      issues.push(`第一案調查位「${spot.id}」欠標籤、行動或禁忌線索`);
-    if (spot.reward.xp <= 0 || spot.reward.coins <= 0)
-      issues.push(`第一案調查位「${spot.id}」完成獎勵要大過零，線索先有即時回報`);
-  }
-  for (const spirit of FIRST_CASE_SLICE.spirit) {
-    if (!spirit.label.trim() || !spirit.reveal.trim() || !spirit.effectText.trim())
-      issues.push(`第一案靈視「${spirit.id}」欠揭示或效果文字`);
-    if (spirit.reward.xp <= 0 || spirit.reward.coins <= 0)
-      issues.push(`第一案靈視「${spirit.id}」完成獎勵要大過零，揭示先有即時回報`);
-  }
-  for (const choice of FIRST_CASE_SLICE.choices) {
-    if (
-      !choice.label.trim() ||
-      !choice.desc.trim() ||
-      !choice.outcomeTitle.trim() ||
-      !choice.outcome.trim() ||
-      !choice.endingTruth.trim() ||
-      !choice.endingHard.trim() ||
-      !choice.rewardNote.trim()
-    )
-      issues.push(`第一案選擇「${choice.id}」欠結果或結案後果文字`);
-    if (
-      choice.clearReward.truth.xp <= 0 ||
-      choice.clearReward.truth.coins <= 0 ||
-      choice.clearReward.hard.xp <= 0 ||
-      choice.clearReward.hard.coins <= 0 ||
-      choice.clearReward.truth.xp < choice.clearReward.hard.xp ||
-      choice.clearReward.truth.coins < choice.clearReward.hard.coins
-    )
-      issues.push(`第一案選擇「${choice.id}」結案獎勵唔成立：真相要唔少過硬贏，兩邊都要大過零`);
-  }
-  return issues;
+  return contentIdIssuesFor(new Set(Object.keys(LOC_IMAGES)));
 }
 
-// 三圍 = Base（職業）+ Skill（技能樹）+ Equipment，永遠即時計，唔永久累加
-function derivedStats(g: GameState) {
-  const cls = CLASSES.find((c) => c.id === g.classId) ?? CLASSES[0]!;
-  let courage = cls.base.courage + (g.level - 1);
-  let knowledge = cls.base.knowledge + Math.floor((g.level - 1) / 2);
-  let luck = cls.base.luck + Math.floor((g.level - 1) / 3);
-  const equipLvOf = (id: string) => g.equipLevels[id] ?? 0;
-  for (const sk of SKILLS) {
-    if (!g.skills.includes(sk.id) || !sk.fx) continue;
-    courage += sk.fx.courage ?? 0;
-    knowledge += sk.fx.knowledge ?? 0;
-    luck += sk.fx.luck ?? 0;
-  }
-  // 四槽同時生效；同用途強件同槽，唔會疊加爆數值（growth.ts 驗證守住）
-  if (isEquippedId(g.equippedSlots, "amulet")) courage += 2 + equipLvOf("amulet");
-  if (isEquippedId(g.equippedSlots, "compass")) knowledge += 1 + equipLvOf("compass");
-  if (isEquippedId(g.equippedSlots, "old-ticket")) luck += 1 + equipLvOf("old-ticket");
-  if (isEquippedId(g.equippedSlots, "postcard")) knowledge += 1 + equipLvOf("postcard");
-  // 法器組合（套裝）：集齊一對就生效，唔使裝備；分解一件即失效
-  for (const set of EQUIP_SETS) {
-    if (set.items.every((id) => g.equipment.includes(id))) {
-      courage += set.fx.courage;
-      knowledge += set.fx.knowledge;
-      luck += set.fx.luck;
-    }
-  }
-  return { courage, knowledge, luck };
-}
-
-// ---------- 裝備掉落系統 ----------
-// 首通必掉招牌裝備；之後結案按運氣擲掉落（真相結局／推理全對／重訪／
-// 異色夜巡／天光警戒全部加成），雜魚快戰細機率掉普通同法器。
-// 掉落池權重跟稀有度，招牌裝備喺自己案件 ×3（定點刷）。
-// 新裝備先係未辨識（只知稀有度顏色），辨識免費揭曉先入袋比較；
-// 重複掉落：未滿級自動強化 +1，滿級換夜巡幣，刷裝備永遠有進度。
-// 背包爆滿（BAG_CAPACITY 格）：新裝備自動分解換幣，寫明邊件換幾多，
-// 唔會靜靜雞唔見；圖鑑記錄照入 everOwned。
-// 保底：連續 DROP_PITY_MAX-1 宗結案冇掉落，下一宗（第 DROP_PITY_MAX 宗）必掉。
-// DROP_PITY_MAX 喺 game/balance.ts
-
-interface DropResult {
-  id: string;
-  rarity: Rarity;
-  kind: "unidentified" | "upgrade" | "coins" | "bagfull";
-  /** upgrade：強化後等級；coins／bagfull：換到嘅夜巡幣；unidentified：而家有幾份 */
-  amount: number;
-}
-
-/** 結案掉落率（顯示同擲骰共用同一條式，唔會顯示一套結算另一套） */
-function caseDropChance(
-  luck: number,
-  opts: { revisit?: boolean; altNight?: boolean; truth?: boolean; perfect?: boolean; alertPeak?: number } = {},
-): number {
-  return Math.min(
-    90,
-    10 +
-      luck * 4 +
-      (opts.revisit ? 15 : 0) +
-      (opts.altNight ? 10 : 0) +
-      (opts.truth ? 10 : 0) +
-      (opts.perfect ? 10 : 0) +
-      (opts.alertPeak ?? 0) * 5,
-  );
-}
-
-/** 雜魚快戰掉落率：細機率，只出街坊日常同夜巡法器 */
-function quickDropChance(luck: number): number {
-  return Math.min(40, 12 + luck * 2);
-}
-
-/**
- * 掉落加權抽取：稀有度打底，真相／異色／Boss 加稀有權重，
- * 本案招牌 ×3；再按玩家持有狀態調整——未擁有略加、套裝差一件
- * 集齊明顯加、已擁有減、滿級重複大幅減。唔保證出邊件，
- * 只係令掉落更貼近玩家而家需要，保底機制照舊。
- */
-function pickDropId(opts: {
-  signatureId?: string;
-  rarityBonus?: number;
-  allowLegendary?: boolean;
-  ownedIds?: string[];
-  equipLevels?: Record<string, number>;
-}): string {
-  const bonus = opts.rarityBonus ?? 0;
-  const owned = new Set(opts.ownedIds ?? []);
-  const pool = EQUIPMENT.filter((e) => opts.allowLegendary !== false || e.rarity !== "legendary");
-  const weights = pool.map((e) => {
-    let w = RARITY_LABEL[e.rarity].weight;
-    if (e.rarity === "rare") w += bonus;
-    if (e.rarity === "legendary") w += bonus / 2;
-    if (opts.signatureId && e.id === opts.signatureId) w *= 3;
-    const set = EQUIP_SETS.find((x) => (x.items as readonly string[]).includes(e.id));
-    const setMateOwned = set?.items.some((item) => item !== e.id && owned.has(item));
-    if (!owned.has(e.id)) w *= 1.15;
-    if (setMateOwned && !owned.has(e.id)) w *= 1.6;
-    if (owned.has(e.id)) w *= (opts.equipLevels?.[e.id] ?? 0) >= 5 ? 0.25 : 0.55;
-    return Math.max(0.1, w);
-  });
-  const total = weights.reduce((a, w) => a + w, 0);
-  let roll = Math.random() * total;
-  for (let i = 0; i < pool.length; i += 1) {
-    roll -= weights[i] ?? 0;
-    if (roll <= 0) return pool[i]!.id;
-  }
-  return pool[pool.length - 1]!.id;
-}
-
-/** 將一件掉落套入狀態：已擁有就強化／換幣；未擁有就入未辨識
- *  （背包爆滿就自動分解換幣，唔唔見）。回傳新狀態同掉落結果。 */
-export function applyDrop(state: GameState, equipId: string): { state: GameState; result: DropResult } {
-  const def = EQUIPMENT.find((e) => e.id === equipId) ?? EQUIPMENT[0]!;
-  const everOwned = state.everOwned.includes(def.id)
-    ? state.everOwned
-    : [...state.everOwned, def.id];
-  if (state.equipment.includes(def.id)) {
-    const lv = state.equipLevels[def.id] ?? 0;
-    if (lv < 5) {
-      return {
-        state: { ...state, everOwned, equipLevels: { ...state.equipLevels, [def.id]: lv + 1 } },
-        result: { id: def.id, rarity: def.rarity, kind: "upgrade", amount: lv + 1 },
-      };
-    }
-    const coins = RARITY_LABEL[def.rarity].dupCoins;
-    return {
-      state: { ...state, everOwned, coins: state.coins + coins },
-      result: { id: def.id, rarity: def.rarity, kind: "coins", amount: coins },
-    };
-  }
-  // 背包爆滿處理：新裝備唔入袋，自動分解換幣，結果寫明邊件換幾多
-  if (bagCount(state) >= BAG_CAPACITY) {
-    const coins = dismantleValue(def.rarity, 0);
-    return {
-      state: { ...state, everOwned, coins: state.coins + coins },
-      result: { id: def.id, rarity: def.rarity, kind: "bagfull", amount: coins },
-    };
-  }
-  const unidentified = [...state.unidentified, def.id];
-  return {
-    state: { ...state, everOwned, unidentified },
-    result: {
-      id: def.id,
-      rarity: def.rarity,
-      kind: "unidentified",
-      amount: unidentified.filter((id) => id === def.id).length,
-    },
-  };
-}
-
-function dropResultText(r: DropResult): string {
-  const def = EQUIPMENT.find((e) => e.id === r.id);
-  const name = def?.name ?? r.id;
-  const rarity = RARITY_LABEL[r.rarity].name;
-  if (r.kind === "unidentified")
-    return `掉落【${rarity}】未辨識裝備${r.amount > 1 ? `（第 ${r.amount} 份，辨識嗰陣轉強化）` : ""}，撳掉落卡或者去技能頁裝備欄免費辨識`;
-  if (r.kind === "bagfull")
-    return `背包爆滿（${BAG_CAPACITY} 格），掉落【${rarity}】「${name}」自動分解換 ${r.amount} 夜巡幣，唔會唔見；去技能頁分解／清背包騰位`;
-  if (r.kind === "upgrade") return `掉落【${rarity}】「${name}」（重複，自動強化到 +${r.amount}）`;
-  return `掉落【${rarity}】「${name}」（重複兼滿級，換 ${r.amount} 夜巡幣）`;
-}
-
-function hkToday(): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Hong_Kong" }).format(new Date());
-}
-
-function gainXp(g: GameState, amount: number): { state: GameState; leveled: number } {
-  let { level, xp, skillPoints } = g;
-  xp += amount;
-  let leveled = 0;
-  while (level < LEVEL_CAP && xp >= xpForLevel(level)) {
-    xp -= xpForLevel(level);
-    level += 1;
-    skillPoints += 1;
-    leveled += 1;
-  }
-  if (level >= LEVEL_CAP) xp = Math.min(xp, xpForLevel(LEVEL_CAP));
-  return { state: { ...g, level, xp, skillPoints }, leveled };
-}
-
-/**
- * 統一獎勵行動：經驗（連升級）+ 夜巡幣一次結算，回傳
- * ActionResult<GameState>。支線／事件／每日／電車／異變／
- * 第一案全部經呢度派獎，顯示文字用 actionEffectsText，
- * 唔再每處自己 gainXp + 加幣 + 拼升級字串。
- */
-function grantAction(
-  state: GameState,
-  xp: number,
-  coins: number,
-  message: string,
-  notes: string[] = [],
-): ActionSuccess<GameState> {
-  const { state: next, leveled } = gainXp(state, xp);
-  return actionOk(
-    { ...next, coins: next.coins + coins },
-    message,
-    { xp, coins, leveled, level: next.level, notes },
-  );
-}
-
-const clamp100 = (n: number) => Math.max(0, Math.min(100, n));
-const rand = (min: number, max: number) => min + Math.floor(Math.random() * (max - min + 1));
-
-// ---------- 戰鬥 ----------
-interface Battle {
-  loc: LocationDef;
-  resentment: number;
-  truth: number;
-  courageLeft: number;
-  turn: number;
-  revealed: boolean;
-  specialLeft: number;
-  burstShieldUsed: boolean;
-  log: string[];
-  over: null | "truth" | "hard" | "retreat";
-  rewardText: string;
-  /** 今場結案掉落（結案卡逐件出掉落卡；撤退係空） */
-  drops: DropResult[];
-  // 難度升級機制
-  focus: number;
-  phase2: boolean;
-  streakKind: string | null;
-  streak: number;
-  weaknessHits: number;
-  guardTurns: number;
-  cluesRevealed: number;
-  deductionsDone: number;
-  deductionsCorrect: number;
-  pendingDeduction: boolean;
-  revisit: boolean;
-  altNight: boolean;
-  revisitState: "none" | "blackout" | "maze";
-  clueSkillCooldown: number;
-  dodgeCooldown: number;
-  /** 職業獨有線索解法（每場一次） */
-  classSolutionUsed: boolean;
-  /** 記者查證：下一次推理排除一個錯選項 */
-  eliminateNext: boolean;
-  /** 分層提示已睇到第幾層（0-3，防卡死，免費） */
-  hintLevel: number;
-  /** 天光警戒最高去到第幾級（結算獎勵加成） */
-  alertPeak: number;
-  /** 調查失敗保底計數：連續失敗 3 次必揭線索 */
-  investigateFails: number;
-  /** 香港夜間規律推理（每場一次） */
-  nightRuleUsed: boolean;
-  pendingNightRule: boolean;
-  /** 黑貓私心共鳴：第一次安撫成功戳中私心，真相額外 +6（每場一次） */
-  secretEchoed: boolean;
-  /** 首案守護：第一宗案未結案前，反擊 −1、調查保底提早、新手唔使刷支線都完成到 */
-  firstCase: boolean;
-  /** 關鍵抉擇今場嘅邊：私心／信任（未到抉擇案就 null） */
-  keyChoiceSide: "private" | "trust" | null;
-  /** 信任配角場外守護：擋一次蓄力爆發（信任抉擇後果，場面承受） */
-  companionShield: boolean;
-  /** 警戒狀態機降溫餘波去到邊回合（留意→搜查→封鎖→降溫餘波→返時鐘階段） */
-  alertCooldownUntil: number;
-  /** 後果可見一句明確回應（配角親口講，戰鬥橫額顯示） */
-  consequenceLine: string | null;
-  /** 第一關鍵抉擇中段代價兌現咗未（45 分鐘內見代價） */
-  consequenceBeatDone: boolean;
-  // 半即時 ATB：怨靈今次蓄力嘅意圖固定，出手後先轉下一個；
-  // 玩家招式嘅打斷／安撫／閃避狀態記低，怨靈行動條滿出手嗰陣一併結算。
-  enemyIntent: EnemyIntent;
-  enemyInterrupted: boolean;
-  enemySootheOk: boolean;
-  /** 免下一次反擊：閃避無敵幀／調查抽身／答啱推理共用同一保護 */
-  dodgeWindow: boolean;
-  /** 怨氣歸零但保留最後答題：答完先結案（真相儲滿就真相結局，唔係照硬贏） */
-  finalQuestion: boolean;
-  lastKind: string | null;
-  /** 連鎖：連續換招層數（0-3），2 層以上有連鎖加成 */
-  chain: number;
-  /** 街頭雜魚快戰（15-30 秒）：低怨氣、真相門檻 40、ATB 加速、細獎勵 */
-  quick: boolean;
-  /** 已用主動技 id（每場每個一次） */
-  activesUsed: string[];
-  /** 屏息潛行（潛行類參考）：冷卻循環數；潛行後下一次調查真相加成 */
-  stealthCooldown: number;
-  stealthBonus: boolean;
-}
-
-// FOCUS_MAX 喺 game/balance.ts
-
-/** 打斷判定（全遊戲唯一標準，UI 文案同結算共用，Gemini 統一規則）：
- *  攻擊（任何命中，唔使弱點）、安撫成功、專屬技、主動技、線索必殺、職業解法、閃避
- *  統一打斷怨靈意圖嘅特殊效果——蓄力爆發降返正常反擊、吸取膽量唔加傷唔回怨氣；
- *  調查同安撫失敗唔打斷。遮蔽真相嘅真相 −4 只喺調查嗰招觸發，調查本身唔打斷。 */
-function interruptsBurst(kind: string, sootheOk: boolean): boolean {
-  if (kind === "soothe") return sootheOk;
-  return (
-    kind === "attack" ||
-    kind === "special" ||
-    kind === "active" ||
-    kind === "clue-skill" ||
-    kind === "class-solution" ||
-    kind === "dodge"
-  );
-}
-
-/** 調查成功率：掣面顯示同判定共用同一條式（知識真生效，唔係裝飾數字） */
-function investigateChance(game: GameState, stats: { knowledge: number }): number {
-  return Math.min(
-    85,
-    35 +
-      stats.knowledge * 3 +
-      (game.skills.includes("p8") ? 10 : 0) +
-      (hasTalent(game, "t-clue-nose") ? 5 : 0) +
-      (hasTalent(game, "t-everyone-waits") ? -10 : 0) + // Keystone 代價
-      (isEquippedId(game.equippedSlots, "newspaper") ? 10 + (game.equipLevels["newspaper"] ?? 0) * 4 : 0),
-  );
-}
-
-// 安撫成功率：顯示同判定共用同一條式；真相 ≥85 保底必成，唔會臨門一腳俾骰仔玩死
-function sootheChance(
-  game: GameState,
-  stats: { knowledge: number },
-  battle: Pick<Battle, "truth" | "revealed" | "guardTurns" | "loc">,
-  zone?: BattleZone,
-): number {
-  if (battle.truth >= 85) return 100;
-  const weakVoice = battle.revealed && battle.guardTurns === 0 && battle.loc.weakness === "voice";
-  // 3D 站位：貼身安撫聲到心到 +10%，拉太遠把聲散咗 −15%
-  const zoneAdj = zone?.band === "near" ? 10 : zone?.band === "far" ? -15 : 0;
-  return Math.max(
-    5,
-    Math.min(
-      100,
-      zoneAdj +
-        35 +
-      stats.knowledge * 4 +
-      (game.classId === "medium" ? 10 : 0) + // 通靈師職業特性：安撫成功率 +10%
-      (game.skills.includes("m1") ? 15 : 0) +
-      (game.skills.includes("m9") ? 10 : 0) +
-      (hasTalent(game, "t-warmth") ? 5 : 0) +
-      (hasTalent(game, "t-no-retreat") ? -10 : 0) + // Keystone 代價
-      (isEquippedId(game.equippedSlots, "menu") ? 10 + (game.equipLevels["menu"] ?? 0) * 4 : 0) +
-      (isEquippedId(game.equippedSlots, "tram-bell") ? 8 + (game.equipLevels["tram-bell"] ?? 0) * 2 : 0) +
-        (weakVoice ? 25 : 0),
-    ),
-  );
-}
-// DEDUCTION_THRESHOLDS 喺 game/balance.ts
-
-function intentFor(loc: LocationDef, turn: number, phase2: boolean): EnemyIntent {
-  const base = loc.intentPattern[(turn - 1) % loc.intentPattern.length] ?? "approach";
-  if (phase2 && base === "approach" && turn % 2 === 0) return "drain";
-  return base;
-}
-
-// 天光警戒升溫（唔係硬 Game Over）：天光之後怪事躁啲，但線索更清楚、獎勵更高。
-// 警戒 0 平靜 → 1 天邊泛白 → 2 警戒升溫 → 3 天光警戒（封頂，唔會無限加傷）
-function alertLevelFor(loc: LocationDef, turn: number): number {
-  const dawnStart = loc.ruleId === "last-train" ? 8 : 11;
-  if (turn < dawnStart) return 0;
-  return Math.min(3, Math.floor((turn - dawnStart) / 3) + 1);
-}
-const ALERT_LABEL = ["夜深平靜", "天邊泛白", "警戒升溫", "天光警戒"] as const;
-
-// 警戒階段狀態機（唔係齋改名，係真轉換）：
-//   留意（時鐘 Lv.0）→ 搜查（Lv.1）→ 封鎖（Lv.2-3）
-//   搜查／封鎖期間安撫成功、推理答啱、夜間規律答啱 → 降溫餘波（2 回合）
-//   封鎖期間電車掩體回合 → 降溫餘波（1 回合）
-//   降溫餘波完 → 返去時鐘當下階段（留意／搜查／封鎖），時鐘照行，唔取消警戒。
-// 每階段玩法唔同：搜查調查加成；封鎖反擊最高但安撫怨氣效果減半（逼你換打法）；
-// 降溫餘波反擊退一級、調查照有加成，係喘氣同追真相嘅窗口。獎勵按時鐘最高級計，唔受降溫影響。
-type AlertPhase = "watch" | "search" | "lockdown" | "cooldown";
-const ALERT_PHASE: Record<AlertPhase, { label: string; shape: string }> = {
-  watch: { label: "留意", shape: "○" },
-  search: { label: "搜查", shape: "◐" },
-  lockdown: { label: "封鎖", shape: "⬢" },
-  cooldown: { label: "降溫餘波", shape: "◑" },
-};
-function alertPhaseFor(loc: LocationDef, turn: number, cooldownUntil: number): AlertPhase {
-  const level = effectiveAlert(loc, turn);
-  if (level >= 1 && turn <= cooldownUntil) return "cooldown";
-  return level === 0 ? "watch" : level === 1 ? "search" : "lockdown";
-}
-function alertMods(loc: LocationDef, turn: number, cooldownUntil: number) {
-  const level = effectiveAlert(loc, turn);
-  const phase = alertPhaseFor(loc, turn, cooldownUntil);
-  return {
-    level,
-    phase,
-    counter: phase === "cooldown" ? Math.max(0, level - 1) : level,
-    investigate: phase === "watch" ? 0 : phase === "cooldown" ? 2 : level * 2,
-    sootheResScale: phase === "lockdown" ? 0.5 : 1,
-  };
-}
-/** 反擊傷害範圍（提示數字同實際結算共用同一條式，ChatGPT P0）：
- *  意圖橫額嘅預計膽量損失同 applyEnemyCounter 嘅擲骰都由呢度出，
- *  改平衡只改一處，提示永遠唔會同實際傷害對唔上。 */
-function counterRange(
-  game: GameState,
-  b: Pick<Battle, "loc" | "turn" | "phase2" | "firstCase" | "alertCooldownUntil">,
-  zone: BattleZone,
-  kind: string,
-): { normal: [number, number]; burst: [number, number]; drain: [number, number] } {
-  const mods = alertMods(b.loc, b.turn, b.alertCooldownUntil);
-  const atk =
-    b.loc.attack +
-    (b.phase2 ? 1 : 0) +
-    mods.counter +
-    (b.loc.ruleId === "long-road" && kind === "investigate" ? 1 : 0);
-  const reduce =
-    (game.skills.includes("p2") ? 1 : 0) +
-    (game.skills.includes("m12") ? 1 : 0) +
-    (b.firstCase ? 1 : 0);
-  const zoneAdj = zone.band === "near" ? 2 : zone.band === "far" ? -2 : 0;
-  const raw: [number, number] = [atk - reduce + zoneAdj, atk + 2 - reduce + zoneAdj];
-  const coverHalf = (d: number) =>
-    zone.cover !== "none" ? Math.max(1, Math.ceil(d / 2)) : Math.max(1, d);
-  return {
-    normal: [coverHalf(raw[0]), coverHalf(raw[1])],
-    // 未打斷又唔入掩體：max(1, raw) ×2；打斷／入掩體／配角守護就係 normal
-    burst: [Math.max(1, raw[0]) * 2, Math.max(1, raw[1]) * 2],
-    drain: [coverHalf(Math.max(1, raw[0]) + 2), coverHalf(Math.max(1, raw[1]) + 2)],
-  };
-}
-const fmtRange = (r: [number, number]) => (r[0] === r[1] ? `${r[0]}` : `${r[0]}–${r[1]}`);
-
-/** 進入降溫餘波：只喺搜查／封鎖先觸發；回傳有冇轉換，log 講明邊度去邊度。 */
-function enterAlertCooldown(b: Battle, reason: string, turns: number): boolean {
-  const level = effectiveAlert(b.loc, b.turn);
-  if (level < 1 || b.turn <= b.alertCooldownUntil) return false;
-  const from = ALERT_PHASE[alertPhaseFor(b.loc, b.turn, b.alertCooldownUntil)].label;
-  b.alertCooldownUntil = b.turn + turns;
-  b.focus = Math.min(FOCUS_MAX, b.focus + 1);
-  b.log.push(
-    `警戒狀態機：${from} → 降溫餘波（${reason}）。未來 ${turns} 回合反擊退一級、調查真相照有 +2，專注 +1；餘波完會返去時鐘階段，警戒唔會消失。`,
-  );
-  return true;
-}
-/** 第一關鍵抉擇（南固臺×陳婆婆）代價唔等下一宗：今案中段（第 6 回合或執念形態）兌現一部分，
- *  成個流程序章→首案→證詞→第二案約 45 分鐘內一定見到代價／回應。 */
-function maybeFirstChoiceBeat(b: Battle, courageCap: number) {
-  if (b.loc.id !== "namkoo" || !b.keyChoiceSide || b.consequenceBeatDone) return;
-  if (b.turn < 6 && !b.phase2) return;
-  b.consequenceBeatDone = true;
-  if (b.keyChoiceSide === "private") {
-    b.resentment = Math.min(b.loc.resentment, b.resentment + 6);
-    b.log.push(
-      "第一關鍵抉擇代價（今案中段兌現，唔使等下一宗）：山邊傳嚟陳婆婆把聲，佢仲企喺街口等你。怪事聽到「等唔到」三個字，怨氣 +6——你推開嘅人，已經變成今案嘅壓力。",
-    );
-  } else {
-    b.courageLeft = Math.max(b.courageLeft, Math.min(courageCap, b.courageLeft + 3));
-    b.focus = Math.min(FOCUS_MAX, b.focus + 1);
-    b.log.push(
-      "第一關鍵抉擇回應（今案中段兌現）：鐵閘外傳嚟陳婆婆把聲：「黑貓，我喺度等你，慢慢查。」膽量 +3、專注 +1——即場犧牲嘅夜巡幣，換到有人等嘅底氣。",
-    );
-  }
-}
-
-// 幽靈電車×警戒連動：每 5 回合冷青電車經過一次，車身做流動掩體，
-// 嗰回合天光警戒凍結升溫（警戒時鐘停一回合，之後照升，唔係取消警戒）。
-// TRAM_PERIOD 喺 game/balance.ts
-const tramPassTurn = (turn: number) => turn % TRAM_PERIOD === 0;
-function effectiveAlert(loc: LocationDef, turn: number): number {
-  return alertLevelFor(loc, Math.max(1, turn - Math.floor(turn / TRAM_PERIOD)));
-}
-
-// 意圖預告音效（顏色＋形狀＋聲音三合一）：WebAudio 合成，唔使音檔
-let audioCtx: AudioContext | null = null;
-function playIntentCue(intent: EnemyIntent, enabled: boolean) {
-  if (!enabled || typeof window === "undefined") return;
-  try {
-    audioCtx = ensureAudioContext();
-    if (!audioCtx) return;
-    if (audioCtx.state === "suspended") void audioCtx.resume();
-    const t0 = audioCtx.currentTime;
-    const tone = (freq: number, at: number, dur: number, type: OscillatorType, slideTo?: number) => {
-      if (!audioCtx) return;
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, t0 + at);
-      if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + at + dur);
-      gain.gain.setValueAtTime(0.0001, t0 + at);
-      gain.gain.exponentialRampToValueAtTime(0.045, t0 + at + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + at + dur);
-      osc.connect(gain).connect(audioCtx.destination);
-      osc.start(t0 + at);
-      osc.stop(t0 + at + dur + 0.05);
-    };
-    if (intent === "burst") { tone(880, 0, 0.12, "square"); tone(880, 0.16, 0.12, "square"); }
-    else if (intent === "veil") tone(392, 0, 0.35, "triangle", 196);
-    else if (intent === "drain") tone(196, 0, 0.4, "sawtooth", 130);
-    else tone(330, 0, 0.18, "sine");
-  } catch {
-    /* 音效開唔到唔影響遊戲 */
-  }
-}
-
-// 稀有度音效（顏色＋聲音一齊分級，唔使睇字都知出咗咩級）：
-// 街坊日常一聲低音、夜巡法器兩聲上行、傳聞遺物四音琶音加閃爍尾音。
-// 掉落到手同辨識揭曉都播；分解係硬幣聲。全部 WebAudio 合成，唔使音檔。
-function playDropCue(rarity: Rarity, enabled: boolean) {
-  if (!enabled || typeof window === "undefined") return;
-  try {
-    audioCtx = ensureAudioContext();
-    if (!audioCtx) return;
-    if (audioCtx.state === "suspended") void audioCtx.resume();
-    const t0 = audioCtx.currentTime;
-    const tone = (freq: number, at: number, dur: number, type: OscillatorType, vol = 0.05) => {
-      if (!audioCtx) return;
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, t0 + at);
-      gain.gain.setValueAtTime(0.0001, t0 + at);
-      gain.gain.exponentialRampToValueAtTime(vol, t0 + at + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + at + dur);
-      osc.connect(gain).connect(audioCtx.destination);
-      osc.start(t0 + at);
-      osc.stop(t0 + at + dur + 0.05);
-    };
-    if (rarity === "common") {
-      tone(523, 0, 0.16, "sine");
-    } else if (rarity === "rare") {
-      tone(659, 0, 0.16, "sine");
-      tone(880, 0.12, 0.24, "sine");
-    } else {
-      tone(784, 0, 0.18, "triangle", 0.06);
-      tone(988, 0.11, 0.18, "triangle", 0.06);
-      tone(1175, 0.22, 0.22, "triangle", 0.06);
-      tone(1568, 0.34, 0.42, "sine", 0.055);
-      try { navigator.vibrate?.([30, 40, 60]); } catch { /* 唔支援就算 */ }
-    }
-  } catch {
-    /* 音效開唔到唔影響遊戲 */
-  }
-}
-
-function playDismantleCue(enabled: boolean) {
-  if (!enabled || typeof window === "undefined") return;
-  try {
-    audioCtx = ensureAudioContext();
-    if (!audioCtx) return;
-    if (audioCtx.state === "suspended") void audioCtx.resume();
-    const t0 = audioCtx.currentTime;
-    [1319, 1760].forEach((freq, i) => {
-      if (!audioCtx) return;
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = "square";
-      osc.frequency.setValueAtTime(freq, t0 + i * 0.07);
-      gain.gain.setValueAtTime(0.0001, t0 + i * 0.07);
-      gain.gain.exponentialRampToValueAtTime(0.022, t0 + i * 0.07 + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.07 + 0.14);
-      osc.connect(gain).connect(audioCtx.destination);
-      osc.start(t0 + i * 0.07);
-      osc.stop(t0 + i * 0.07 + 0.2);
-    });
-  } catch {
-    /* 音效開唔到唔影響遊戲 */
-  }
-}
-
-// 分層提示防卡死：第 1 層方向、第 2 層戰術、第 3 層直接講下一步（免費，唔罰）
-// 配角會用自己口吻俾分層提示（講規律同心態，唔講推理答案）；
-// 如果關鍵抉擇揀咗私心推開配角，今案就冇配角提示——後果場面承受，通用提示照有。
-function layeredHint(b: Battle, game: GameState): string {
-  const generic = genericHint(b, game);
-  const comp = COMPANIONS.find((c) => c.caseIds.includes(b.loc.id));
-  if (!comp) return generic;
-  const kc = KEY_CHOICES.find((k) => k.locId === b.loc.id);
-  const side = kc ? game.keyChoices[kc.id] : undefined;
-  if (side === "private") {
-    return `${comp.name}俾你推開咗，今案冇佢嘅提示（關鍵抉擇後果）。${generic}`;
-  }
-  const layer = Math.min(2, b.hintLevel);
-  const voice = comp.hints[layer];
-  return side === "trust"
-    ? `${voice}（${comp.name}喺場外等你，信任守護${b.companionShield ? "仲喺度" : "已用"}。）${generic}`
-    : `${voice}${generic}`;
-}
-
-function genericHint(b: Battle, game: GameState): string {
-  const intent = b.enemyIntent;
-  const adaptThreshold = b.loc.ruleId === "maze" ? 1 : 2;
-  const adapted = b.streakKind !== null && b.streak >= adaptThreshold;
-  const nextThreshold = DEDUCTION_THRESHOLDS[b.deductionsDone];
-  if (b.hintLevel === 0) {
-    if (!b.revealed) return "提示（一）方向：你仲未睇穿弱點。先調查或者用職業解法／特殊技揭示弱點，之後先打得痛。";
-    if (b.truth < 30) return "提示（一）方向：真相仲好少，硬打只會硬贏。調查同安撫先儲到真相，推理答啱仲有獎勵。";
-    return "提示（一）方向：留意意圖預告嘅顏色同形狀，蓄力爆發（▲）要打斷，遮蔽真相（◆）嗰回合唔好硬查。";
-  }
-  if (b.hintLevel === 1) {
-    if (adapted) return `提示（二）戰術：怪事已經適應你連用「${b.streakKind}」，下一招換第二種，破適應仲有專注獎勵；閃避／特殊技都可以重置適應。`;
-    if (b.focus <= 0) return "提示（二）戰術：專注用晒。攻擊可以回復專注，唔好企喺度捱打。";
-    if (intent === "burst") return "提示（二）戰術：怨靈蓄力爆發緊——蓄力期間搖桿走入竹棚／電車站掩體或者拉遠，黑貓定格嗰陣用弱點攻擊／安撫打斷佢條，閃避無敵幀都避到。";
-    if (intent === "veil") return "提示（二）戰術：今回合遮蔽真相，調查減半。改用攻擊或者安撫，順便破適應。";
-    return `提示（二）戰術：弱點係「${WEAKNESS_LABEL[b.loc.weakness]}」，圍住弱點打；真相去到 ${nextThreshold ?? 100} 就會觸發推理。`;
-  }
-  const sol = b.loc.classSolutions[game.classId];
-  if (!b.classSolutionUsed) return `提示（三）下一步：直接用職業獨有解法「${sol.name}」——${sol.desc}。呢招唔俾反擊，仲重置怪事適應。`;
-  if (b.cluesRevealed >= 2 && b.clueSkillCooldown === 0) return `提示（三）下一步：用線索必殺「${b.loc.clueSkill.name}」，${b.loc.clueSkill.desc}，唔俾反擊。`;
-  if (b.focus <= 0) return "提示（三）下一步：撳攻擊回復專注，下一回合再調查儲真相。";
-  if (intent === "burst" && b.dodgeCooldown === 0) return "提示（三）下一步：撳閃避無敵幀避開蓄力爆發，或者用弱點攻擊打斷。";
-  return "提示（三）下一步：調查儲真相去觸發推理；推理嗰陣記住街坊證詞，排除最戲劇化、最唔合常理嗰個選項。";
-}
 
 // ---------- 本機三槽輪替存檔（實作喺 game/saveGateway.ts）----------
 // 每次寫入輪去下一槽，最新槽損毀就自動讀返前一槽並提示；

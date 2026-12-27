@@ -1,6 +1,6 @@
 // ============================================================
 // 夜巡香港 — 基線驗收 harness（A2 夾位／A1 平台鏡頭／α 拾取／
-// 標題安全區／主線 B／成長系統／v0.9.10 穩定收口）
+// 標題安全區／主線 B／成長系統／v0.9.10–v0.9.11 穩定收口）
 // ============================================================
 // 用法：bun scripts/verify-baseline.ts（或 bun run verify:baseline）
 // 全部通過 exit 0，任何一項失敗 exit 1 並逐項列明。
@@ -85,6 +85,47 @@ import {
   FOCUS_MAX,
   TRAM_PERIOD,
 } from "../client/src/game/balance";
+import {
+  EQUIP_EFFECT,
+  EQUIP_SETS,
+  applyDrop,
+  bagCount,
+  caseDropChance,
+  clearBackpack,
+  clearBackpackPreview,
+  compareVerdict,
+  dismantleEquipment,
+  dismantleValue,
+  equipWeightedScore,
+  identifyEquipment,
+  pickDropId,
+  quickDropChance,
+  toggleEquipLock,
+} from "../client/src/game/equipment";
+import {
+  clamp100,
+  derivedStats,
+  gainXp,
+  grantAction,
+  hkToday,
+} from "../client/src/game/progression";
+import {
+  alertLevelFor,
+  alertMods,
+  alertPhaseFor,
+  counterRange,
+  effectiveAlert,
+  enterAlertCooldown,
+  fmtRange,
+  intentFor,
+  interruptsBurst,
+  investigateChance,
+  sootheChance,
+  tramPassTurn,
+  type Battle,
+} from "../client/src/game/battleRules";
+import { contentIdIssues } from "../client/src/game/contentCheck";
+import { EQUIPMENT, LOCATIONS, xpForLevel } from "../client/src/game/content";
 
 let passed = 0;
 const failures: string[] = [];
@@ -686,7 +727,7 @@ function makeRng(seed: number) {
       appSrc.includes("chooseMainlineB") &&
       appSrc.includes("追蹤主線 B"),
   );
-  check(G, "更新日誌版本已更新", changelogSrc.includes('GAME_VERSION = "v0.9.10"'));
+  check(G, "更新日誌版本已更新", changelogSrc.includes('GAME_VERSION = "v0.9.11"'));
 
   // ---- 第二章「未寫名嘅失物」----
   const ch1Done = ["mb1-accepted", "mb1-lost-key", "mb1-echo-voice", "mb1-returned"];
@@ -1113,9 +1154,152 @@ function makeRng(seed: number) {
 }
 
 // ============================================================
+// 穩定收口第二期 v0.9.11：裝備／掉落／成長／戰鬥規則／內容檢查
+// 由 App 抽出純邏輯模組，行為逐項凍結，搬位唔准改數值。
+// ============================================================
+{
+  const G = "穩定收口二期";
+  const g = newGame("驗證貓", "patrol");
+  const loc = LOCATIONS[0]!;
+
+  // 內容檢查：全表一致；欠場景圖要現形
+  check(G, "內容 ID 全表一致（場景圖齊）",
+    contentIdIssues(new Set(LOCATIONS.map((l) => l.id))).length === 0);
+  check(G, "內容檢查捉到欠場景圖",
+    contentIdIssues(new Set()).some((s) => s.includes("欠場景圖")));
+  check(G, "每件裝備有效果表同槽位",
+    EQUIPMENT.every((e) => EQUIP_EFFECT[e.id] && EQUIP_SLOT[e.id]));
+  check(G, "套裝引用裝備全部存在",
+    EQUIP_SETS.every((s) => s.items.every((id) => EQUIPMENT.some((e) => e.id === id))));
+
+  // 成長結算
+  const base = derivedStats(g);
+  check(G, "新角色三圍 = 職業 base",
+    base.courage === 24 && base.knowledge === 7 && base.luck === 5,
+    JSON.stringify(base));
+  const lv = gainXp(g, xpForLevel(1) + 5);
+  check(G, "經驗升級：升 1 級、餘 5、技能點 +1",
+    lv.leveled === 1 && lv.state.level === 2 && lv.state.xp === 5 &&
+      lv.state.skillPoints === g.skillPoints + 1);
+  const grant = grantAction(g, 10, 7, "驗證");
+  check(G, "統一派獎：幣入袋、effects 數字一致",
+    grant.ok && grant.data.coins === g.coins + 7 &&
+      grant.effects.xp === 10 && grant.effects.coins === 7);
+  check(G, "clamp100／hkToday 格式",
+    clamp100(-5) === 0 && clamp100(150) === 100 && /^\d{4}-\d{2}-\d{2}$/.test(hkToday()));
+
+  // 裝備／背包
+  check(G, "加權分：強化愈高分愈高、未知裝備 0 分",
+    equipWeightedScore("torch", 5) > equipWeightedScore("torch", 0) &&
+      equipWeightedScore("no-such", 0) === 0);
+  check(G, "比較結論：同用途判強弱、空槽講明即生效",
+    compareVerdict("neon-lamp", 0, "torch", 0).includes("勁 2") &&
+      compareVerdict("torch", 0, null, 0).includes("即刻生效"));
+  check(G, "背包格數 = 已擁有 + 未辨識",
+    bagCount({ equipment: ["torch"], unidentified: ["menu", "menu"] }) === 3);
+  check(G, "分解價跟稀有度同強化",
+    dismantleValue("common", 0) === 15 && dismantleValue("rare", 2) === 55 &&
+      dismantleValue("legendary", 0) === 90);
+  const identified = identifyEquipment(
+    { ...g, unidentified: ["torch", "torch", "torch"] }, "torch");
+  check(G, "辨識：3 份入袋 +2、空槽自動裝上",
+    identified?.level === 2 && identified.state.equipment.includes("torch") &&
+      identified.state.equippedSlots.claw === "torch");
+  const excess = identifyEquipment(
+    { ...g, unidentified: Array(8).fill("torch") as string[] }, "torch");
+  check(G, "辨識滿級多出份數換幣（2 份 × 60）",
+    excess?.level === 5 && excess.coins === 120);
+  check(G, "辨識已擁有／冇份數回 null",
+    identifyEquipment({ ...g, equipment: ["torch"], unidentified: ["torch"] }, "torch") === null &&
+      identifyEquipment(g, "torch") === null);
+  const equippedState = {
+    ...g, equipment: ["torch", "menu"],
+    equippedSlots: { ...g.equippedSlots, claw: "torch" },
+  };
+  check(G, "分解保護：裝備中分解唔到、未裝備分解得",
+    dismantleEquipment(equippedState, "torch") === null &&
+      dismantleEquipment(equippedState, "menu") !== null);
+  const lockedState = toggleEquipLock(equippedState, "menu");
+  check(G, "鎖定保護：鎖定後分解唔到、再撳解鎖",
+    dismantleEquipment(lockedState, "menu") === null &&
+      !toggleEquipLock(lockedState, "menu").lockedEquipment.includes("menu"));
+  const preview = clearBackpackPreview(lockedState);
+  const cleared = clearBackpack(lockedState);
+  check(G, "清背包預覽 = 實際（件數／幣數／保護數）",
+    preview.count === cleared.count && preview.coins === cleared.coins &&
+      preview.protectedCount === 2 && cleared.count === 0);
+
+  // 掉落
+  check(G, "掉落率封頂（結案 90／雜魚 40）",
+    caseDropChance(0) === 10 && caseDropChance(100) === 90 &&
+      quickDropChance(0) === 12 && quickDropChance(100) === 40);
+  check(G, "掉落抽取 rng 可注入、唔出傳聞遺物模式守得住",
+    pickDropId({}, () => 0) === "old-ticket" &&
+      EQUIPMENT.find((e) => e.id === pickDropId({ allowLegendary: false }, () => 0.999999))?.rarity !== "legendary");
+  check(G, "掉落套入四態（未辨識／強化／滿級換幣／爆滿分解）",
+    applyDrop(g, "torch").result.kind === "unidentified" &&
+      applyDrop({ ...g, equipment: ["torch"], equipLevels: { torch: 2 } }, "torch").result.amount === 3 &&
+      applyDrop({ ...g, equipment: ["torch"], equipLevels: { torch: 5 } }, "torch").result.kind === "coins" &&
+      applyDrop({ ...g, equipment: Array(10).fill("x") as string[] }, "torch").result.kind === "bagfull");
+
+  // 戰鬥規則
+  check(G, "打斷判定表（安撫要成功、調查／潛行唔打斷）",
+    interruptsBurst("attack", false) && interruptsBurst("soothe", true) &&
+      !interruptsBurst("soothe", false) && !interruptsBurst("investigate", true) &&
+      !interruptsBurst("stealth", true) && interruptsBurst("dodge", false));
+  check(G, "意圖跟圖案、執念形態接近改吸取",
+    intentFor(loc, 3, false) === "burst" && intentFor(loc, 2, true) === "drain" &&
+      intentFor(loc, 2, false) === "approach");
+  check(G, "警戒時鐘封頂 3、電車回合凍結一格",
+    alertLevelFor(loc, 1) === 0 && alertLevelFor(loc, 30) === 3 &&
+      tramPassTurn(10) && !tramPassTurn(11) && effectiveAlert(loc, 11) === 1);
+  check(G, "警戒階段／修正（封鎖安撫減半、降溫退一級）",
+    alertPhaseFor(loc, 17, 0) === "lockdown" &&
+      alertPhaseFor(loc, 17, 99) === "cooldown" &&
+      alertMods(loc, 17, 0).sootheResScale === 0.5 &&
+      alertMods(loc, 17, 99).counter === 2);
+  const open = counterRange(g,
+    { loc, turn: 1, phase2: false, firstCase: false, alertCooldownUntil: 0 },
+    { band: "mid", cover: "none", dist: 5 }, "attack");
+  const cover = counterRange(g,
+    { loc, turn: 1, phase2: false, firstCase: false, alertCooldownUntil: 0 },
+    { band: "mid", cover: "scaffold", dist: 5 }, "attack");
+  check(G, "反擊範圍：爆發雙倍、掩體減半、fmtRange",
+    open.burst[0] === open.normal[0] * 2 && cover.normal[1] <= open.normal[1] &&
+      fmtRange([3, 3]) === "3" && fmtRange([2, 5]) === "2–5",
+    JSON.stringify({ open, cover }));
+  check(G, "成功率封頂／保底（調查 ≤85、真相 85 安撫必成）",
+    investigateChance(g, { knowledge: 99 }) === 85 &&
+      sootheChance(g, { knowledge: 0 },
+        { truth: 85, revealed: false, guardTurns: 0, loc }) === 100);
+  const fakeBattle = {
+    loc, turn: 17, alertCooldownUntil: 0, focus: 0, log: [] as string[],
+  } as unknown as Battle;
+  check(G, "降溫餘波只入一次、專注 +1、有 log",
+    enterAlertCooldown(fakeBattle, "驗證", 2) &&
+      fakeBattle.alertCooldownUntil === 19 && fakeBattle.focus === 1 &&
+      fakeBattle.log.length === 1 &&
+      !enterAlertCooldown(fakeBattle, "再入", 2));
+
+  // 結構守門：純邏輯模組唔准拖 React／Three，App 繼續收細
+  const appSrc = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+  const pureSrc = ["equipment", "progression", "battleRules", "contentCheck"]
+    .map((n) => readFileSync(new URL(`../client/src/game/${n}.ts`, import.meta.url), "utf8"))
+    .join("\n");
+  check(G, "純邏輯模組冇 React／Three／DOM 依賴",
+    !/from "react"|from "three"|window\.|document\./.test(pureSrc));
+  check(G, "App 再收細（<8500 行）",
+    appSrc.split("\n").length < 8500, `${appSrc.split("\n").length} 行`);
+  check(G, "App 唔再定義已搬走嘅純邏輯",
+    !appSrc.includes("function derivedStats") &&
+      !appSrc.includes("function counterRange") &&
+      !appSrc.includes("export const EQUIP_EFFECT"));
+}
+
+// ============================================================
 if (failures.length > 0) {
   console.error(`✗ 基線 harness：${passed} 項通過，${failures.length} 項失敗`);
   for (const f of failures) console.error(`  ✗ ${f}`);
   process.exit(1);
 }
-console.log(`✓ 基線 harness 全部通過（${passed} 項）：A2 夾位／A1 鏡頭／α 拾取／標題安全區／主線 B／成長系統／穩定收口`);
+console.log(`✓ 基線 harness 全部通過（${passed} 項）：A2 夾位／A1 鏡頭／α 拾取／標題安全區／主線 B／成長系統／穩定收口一二期`);

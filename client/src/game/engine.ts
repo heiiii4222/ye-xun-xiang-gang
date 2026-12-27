@@ -28,6 +28,13 @@
 //   game/balance.ts  跨系統平衡數值常數集中地（調數只改呢度）。
 //   game/growth.ts   成長系統邏輯（四槽／配裝／天賦／清單）。
 //   game/mainlineB.ts 主線 B 事實推算（凍結中，唔加新章住）。
+//   game/equipment.ts 裝備／背包／掉落純邏輯（套裝／效果表／
+//                    加權比較／辨識分解／掉落抽取，rng 可注入）。
+//   game/progression.ts 成長結算（三圍即時計／經驗升級／統一派獎）。
+//   game/battleRules.ts 戰鬥規則（Battle 形狀／站位型別／打斷判定／
+//                    成功率／警戒狀態機／反擊範圍／分層提示）。
+//   game/contentCheck.ts 內容 ID 一致性檢查（場景圖 id 由 App 傳入）。
+//   game/ambient.ts  環境音＋提示音效（WebAudio 合成，唔使音檔）。
 //   App.tsx          狀態機＋UI：戰鬥結算（applyAction /
 //                    applyEnemyCounter）、分頁 UI。ATB 計時喺呢度，
 //                    但推進數學用本檔 advanceAtb()。
