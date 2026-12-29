@@ -22,9 +22,17 @@ import {
 import { growthValidationIssues } from "./growth";
 import { duplicateIds, missingRefs, LOOP_DETAILS } from "./engine";
 import { CASE_POS, COLLECTIBLES, SIDE_QUESTS, STREET_EVENTS } from "./quests";
-import { MAINLINE_B_CH1 } from "./mainlineB";
+import { MAINLINE_B_CH1, MAINLINE_B_CH2, MAINLINE_B_CH3, MAINLINE_B_CH4, MAINLINE_B_CH6 } from "./mainlineB";
 import { ANOMALIES, NOTE_FRAGMENTS, PATROL_ANCHORS, TRAM_BRANCHES } from "./streetContent";
 import { EQUIP_EFFECT, EQUIP_SETS } from "./equipment";
+import { NIGHT_MARKET_STALLS } from "./nightMarket";
+import {
+  SEASIDE_MAIN_CHAIN,
+  SEASIDE_OPTIONAL_QUESTS,
+  SEASIDE_TIDE_CHAIN,
+  SEASIDE_ZONE,
+} from "./seaside";
+import { TIDE_MARKS, TIDE_MARKS_NEED } from "./tide";
 
 /** 內容資料 ID 一致性檢查：id 唔重複、互相引用嘅 id 全部存在。
  *  內容改版加新案件／支線嗰陣，引用錯 id 會喺呢度現形，
@@ -52,6 +60,21 @@ export function contentIdIssues(locImageIds: ReadonlySet<string>): string[] {
   dupCheck("巡夜錨點", PATROL_ANCHORS);
   dupCheck("線索連線", DEDUCTION_LINKS);
   dupCheck("夜巡筆記碎片", NOTE_FRAGMENTS);
+  dupCheck("夜市檔口", NIGHT_MARKET_STALLS);
+  dupCheck("夜市小食", NIGHT_MARKET_STALLS.map((stall) => stall.item));
+  // 夜市檔口標記要喺更樓橫巷行人路、唔入檔身碰撞盒、唔貼委託點搶掣
+  for (const stall of NIGHT_MARKET_STALLS) {
+    if (stall.marker.z <= 72 || stall.marker.z > 114 || Math.abs(stall.marker.x) > 8)
+      issues.push(`夜市檔口「${stall.name}」標記唔喺更樓橫巷行人路範圍`);
+    if (Math.abs(stall.marker.x - stall.body.x) < 1.4)
+      issues.push(`夜市檔口「${stall.name}」標記入咗檔身碰撞盒，行唔到去撳`);
+    if (stall.item.price <= 0 || !stall.item.effectText.trim() || !stall.greeting.trim() || !stall.lore.trim())
+      issues.push(`夜市檔口「${stall.name}」欠價錢／效果／對白`);
+    for (const q of SIDE_QUESTS) {
+      if (Math.hypot(stall.marker.x - q.pos.x, stall.marker.z - q.pos.z) <= 2.5)
+        issues.push(`夜市檔口「${stall.name}」太貼支線「${q.title}」，互動掣會搶位`);
+    }
+  }
   // α 拾取防回歸：筆記碎片唔准貼住支線街坊（互動優先帶寬
   // 1.5 米內會搶掣）或者互相重疊，唔好再出拾起掣唔觸發。
   for (const n of NOTE_FRAGMENTS) {
@@ -64,9 +87,30 @@ export function contentIdIssues(locImageIds: ReadonlySet<string>): string[] {
         issues.push(`夜巡筆記碎片「${n.title}」同「${other.title}」太接近`);
     }
   }
-  // 主線 B 三個點唔准貼住支線／案件／筆記（互動半徑 4.6 米，
-  // 貼太近會搶掣，α 嗰課唔好重演喺主線上面）。
-  for (const p of [MAINLINE_B_CH1.board, MAINLINE_B_CH1.lost, MAINLINE_B_CH1.echo]) {
+  // 主線 B 第四章痕跡用夜市檔口互動：檔口 id 必須存在、
+  // 座標同檔口標記一致、對白齊全，唔另開標記搶掣。
+  dupCheck("主線 B 第四章乘客痕跡", MAINLINE_B_CH4.traces);
+  for (const trace of MAINLINE_B_CH4.traces) {
+    const stall = NIGHT_MARKET_STALLS.find((x) => x.id === trace.stallId);
+    if (!stall)
+      issues.push(`主線 B 第四章「${trace.title}」引用唔存在嘅夜市檔口：${trace.stallId}`);
+    else if (stall.marker.x !== trace.x || stall.marker.z !== trace.z || stall.keeper !== trace.keeper)
+      issues.push(`主線 B 第四章「${trace.title}」座標／檔主同夜市檔口唔一致`);
+    if (!trace.actionLabel.trim() || !trace.body.trim() || !trace.namedLine.trim() || !trace.unnamedLine.trim() || !trace.announcedLine.trim() || !trace.waitedLine.trim())
+      issues.push(`主線 B 第四章「${trace.title}」欠行動標籤或選擇回應對白`);
+  }
+  if (
+    MAINLINE_B_CH4.rewards.boarded.xp + MAINLINE_B_CH4.rewards.boarded.coins !==
+    MAINLINE_B_CH4.rewards.stayed.xp + MAINLINE_B_CH4.rewards.stayed.coins
+  )
+    issues.push("主線 B 第四章二選一獎勵唔等值");
+  // 主線 B 三章全部點唔准貼住支線／案件／筆記（互動半徑
+  // 4.6 米，貼太近會搶掣，α 嗰課唔好重演喺主線上面）。
+  for (const p of [
+    MAINLINE_B_CH1.board, MAINLINE_B_CH1.lost, MAINLINE_B_CH1.echo,
+    MAINLINE_B_CH2.ticket, MAINLINE_B_CH2.announcement, MAINLINE_B_CH2.witness,
+    ...MAINLINE_B_CH3.echoes,
+  ]) {
     for (const q of SIDE_QUESTS) {
       if (Math.hypot(p.x - q.pos.x, p.z - q.pos.z) <= 4.5)
         issues.push(`主線 B「${p.label}」太貼支線「${q.title}」，互動掣會搶位`);
@@ -79,6 +123,122 @@ export function contentIdIssues(locImageIds: ReadonlySet<string>): string[] {
     for (const n of NOTE_FRAGMENTS) {
       if (Math.hypot(p.x - n.x, p.z - n.z) <= 4.5)
         issues.push(`主線 B「${p.label}」太貼筆記碎片「${n.title}」，互動掣會搶位`);
+    }
+  }
+  // 主線 B 第六章三線並行（v0.18.0）：三線每線兩段、座標唔貼
+  // 支線／收集點搶掣、終段等值；海邊線喺長廊主路（任何潮汐
+  // 都行到），唔入礁石路／貓道，潮汐唔硬鎖主線。
+  {
+    const steps = MAINLINE_B_CH6.threads.flatMap((t) => [...t.steps]);
+    dupCheck("主線 B 第六章三線段落", steps);
+    if (MAINLINE_B_CH6.threads.length !== 3 || steps.length !== 6)
+      issues.push("主線 B 第六章要三線共六段");
+    for (const step of steps) {
+      if (!step.body.trim() || !step.title.trim())
+        issues.push(`主線 B 第六章「${step.title}」欠劇情文字`);
+      for (const q of SIDE_QUESTS) {
+        if (Math.hypot(step.x - q.pos.x, step.z - q.pos.z) <= 4.5)
+          issues.push(`主線 B 第六章「${step.title}」太貼支線「${q.title}」，互動掣會搶位`);
+      }
+      for (const c of COLLECTIBLES) {
+        if (Math.hypot(step.x - c.x, step.z - c.z) <= 4.5)
+          issues.push(`主線 B 第六章「${step.title}」太貼收集點「${c.id}」，互動掣會搶位`);
+      }
+    }
+    for (const step of steps.filter((x) => x.thread === "sea")) {
+      if (step.z < SEASIDE_ZONE.minZ || step.z > SEASIDE_ZONE.maxZ || Math.abs(step.x) > 2)
+        issues.push(`主線 B 第六章海邊線「${step.title}」唔喺長廊主路，潮汐會鎖主線`);
+    }
+    if (
+      MAINLINE_B_CH6.rewards.posted.xp + MAINLINE_B_CH6.rewards.posted.coins !==
+      MAINLINE_B_CH6.rewards.told.xp + MAINLINE_B_CH6.rewards.told.coins
+    )
+      issues.push("主線 B 第六章二選一獎勵唔等值");
+  }
+  // 海邊夜話新區（v0.14.0）：主鏈五段前置逐段接、街坊委託跟
+  // 進度開、海玻璃正好六粒、座標喺新區範圍而且唔貼彼此搶掣、
+  // 終段敲鐘定留燈獎勵等值唔鎖結局。
+  {
+    const seaQuests = [...SEASIDE_MAIN_CHAIN, ...SEASIDE_OPTIONAL_QUESTS].map(
+      (id) => SIDE_QUESTS.find((q) => q.id === id),
+    );
+    if (seaQuests.some((q) => !q)) issues.push("海邊夜話委託有 id 唔存在");
+    const chainReq = ["sq-lane3", "sq-sea1", "sq-sea2", "sq-sea3", "sq-sea4"];
+    SEASIDE_MAIN_CHAIN.forEach((id, i) => {
+      const q = SIDE_QUESTS.find((x) => x.id === id);
+      if (q && q.requiresQuestId !== chainReq[i])
+        issues.push(`海邊夜話主鏈「${q.title}」前置唔啱（要 ${chainReq[i]}）`);
+    });
+    for (const q of seaQuests) {
+      if (!q) continue;
+      if (q.pos.z < SEASIDE_ZONE.minZ || q.pos.z > SEASIDE_ZONE.maxZ)
+        issues.push(`海邊夜話「${q.title}」座標唔喺新區範圍`);
+      for (const other of seaQuests) {
+        if (other && other.id > q.id &&
+          Math.hypot(q.pos.x - other.pos.x, q.pos.z - other.pos.z) <= 4.5)
+          issues.push(`海邊夜話「${q.title}」太貼「${other.title}」，互動掣會搶位`);
+      }
+    }
+    const glass = COLLECTIBLES.filter((c) => c.questId === "sq-sea2");
+    if (glass.length !== 6) issues.push(`海玻璃要有 6 粒，而家 ${glass.length} 粒`);
+    for (const c of glass) {
+      if (c.z < SEASIDE_ZONE.minZ || c.z > SEASIDE_ZONE.maxZ)
+        issues.push(`海玻璃「${c.id}」唔喺新區範圍`);
+      for (const q of seaQuests) {
+        if (q && Math.hypot(c.x - q.pos.x, c.z - q.pos.z) <= 2.5)
+          issues.push(`海玻璃「${c.id}」太貼支線「${q.title}」，互動掣會搶位`);
+      }
+    }
+    const seaAnomalies = ANOMALIES.filter((a) => a.id.startsWith("anom-sea-"));
+    if (seaAnomalies.length !== 3)
+      issues.push(`海邊異變要有 3 個，而家 ${seaAnomalies.length} 個`);
+    const bell = SIDE_QUESTS.find((q) => q.id === "sq-sea5");
+    if (bell && bell.choices.length === 2) {
+      const [a, b] = bell.choices as [(typeof bell.choices)[number], (typeof bell.choices)[number]];
+      if (a.xp + a.coins !== b.xp + b.coins)
+        issues.push("海邊夜話潮鐘二選一獎勵唔等值");
+    }
+    if (!PATROL_ANCHORS.some((a) => a.id === "anchor-seaside"))
+      issues.push("望海貓道錨點唔存在");
+    // 潮汐岔路（v0.17.0）：三段前置鏈、兩路各三個潮痕、
+    // 任集三個完成、終段二選一等值、座標唔貼其他委託搶掣。
+    const tideQuests = SEASIDE_TIDE_CHAIN.map((id) =>
+      SIDE_QUESTS.find((q) => q.id === id),
+    );
+    if (tideQuests.some((q) => !q)) issues.push("潮汐岔路委託有 id 唔存在");
+    const tideReq = ["sq-sea1", "sq-tide1", "sq-tide2"];
+    SEASIDE_TIDE_CHAIN.forEach((id, i) => {
+      const q = SIDE_QUESTS.find((x) => x.id === id);
+      if (q && q.requiresQuestId !== tideReq[i])
+        issues.push(`潮汐岔路「${q.title}」前置唔啱（要 ${tideReq[i]}）`);
+      if (q && (q.pos.z < SEASIDE_ZONE.minZ || q.pos.z > SEASIDE_ZONE.maxZ))
+        issues.push(`潮汐岔路「${q.title}」座標唔喺新區範圍`);
+    });
+    const tideCollect = SIDE_QUESTS.find((q) => q.id === "sq-tide2");
+    if (tideCollect && tideCollect.collectNeed !== TIDE_MARKS_NEED)
+      issues.push(`潮痕委託要任集 ${TIDE_MARKS_NEED} 個，而家 ${tideCollect.collectNeed}`);
+    const lowMarks = TIDE_MARKS.filter((m) => m.route === "low");
+    const highMarks = TIDE_MARKS.filter((m) => m.route === "high");
+    if (lowMarks.length !== 3 || highMarks.length !== 3)
+      issues.push(`潮痕兩路各要有 3 個，而家低路 ${lowMarks.length}／高路 ${highMarks.length}`);
+    for (const m of TIDE_MARKS) {
+      const c = COLLECTIBLES.find((x) => x.id === m.id);
+      if (!c || c.questId !== "sq-tide2" || c.x !== m.x || c.z !== m.z)
+        issues.push(`潮痕「${m.id}」收集點同 tide.ts 唔對齊`);
+      if (m.route === "low" && m.x <= SEASIDE_ZONE.maxX)
+        issues.push(`低路潮痕「${m.id}」要喺東欄外礁石路`);
+      if (m.route === "high" && m.x !== SEASIDE_ZONE.catwalk.x)
+        issues.push(`高路潮痕「${m.id}」要喺望海貓道上面`);
+      for (const q of [...seaQuests, ...tideQuests]) {
+        if (q && Math.hypot(m.x - q.pos.x, m.z - q.pos.z) <= 2.5)
+          issues.push(`潮痕「${m.id}」太貼支線「${q.title}」，互動掣會搶位`);
+      }
+    }
+    const tideEnd = SIDE_QUESTS.find((q) => q.id === "sq-tide3");
+    if (tideEnd && tideEnd.choices.length === 2) {
+      const [a, b] = tideEnd.choices as [(typeof tideEnd.choices)[number], (typeof tideEnd.choices)[number]];
+      if (a.xp + a.coins !== b.xp + b.coins)
+        issues.push("潮汐岔路終段二選一獎勵唔等值");
     }
   }
   const refCheck = (label: string, refs: readonly (string | undefined)[], known: ReadonlySet<string>) => {

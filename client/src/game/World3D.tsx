@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { CASE_POS, SIDE_QUESTS } from "./quests";
+import { NIGHT_MARKET_STALLS } from "./nightMarket";
+import { buildSeasideScene, type SceneAABB } from "./seasideScene";
 import { COMPANIONS } from "./content";
 import {
   angleDelta,
@@ -32,6 +34,7 @@ import {
   type Vec2,
 } from "./engine";
 import { GAME_VERSION } from "./changelog";
+import { inReefPath, REEF_HIGH_TIDE_SPEED, type TidePhase } from "./tide";
 
 // 鏡頭俯仰／距離規格（v0.9.1 P0）：俯仰下限 0.30（約 17°），
 // 鏡頭唔再低到貼簷篷底（y≈3.1）同招牌下面穿過去；
@@ -111,6 +114,12 @@ interface Props {
   startPos: { x: number; z: number };
   classId: "patrol" | "medium" | "reporter";
   altNight?: boolean;
+  /** 更樓夜市開檔（更樓燈著）：檔口拉閘升起、招牌同燈籠串亮起 */
+  nightMarketOpen?: boolean;
+  /** 潮汐階段（v0.17.0 潮汐岔路）：海面高度、潮痕光、礁石路速度 */
+  tidePhase?: TidePhase;
+  /** 潮汐芯片文字（App 只喺海邊夜話範圍先傳，唔常駐遮畫面） */
+  tideChip?: string;
   trackerTitle: string;
   trackerDesc: string;
   /** 常駐下一步：一句講明去邊做咩，唔使展開任務卡先知 */
@@ -390,6 +399,8 @@ export function World3D(props: Props) {
     paused: props.paused ?? false,
     active: props.active ?? true,
     guideIsMain: props.guideIsMain ?? false,
+    nightMarketOpen: props.nightMarketOpen ?? false,
+    tidePhase: (props.tidePhase ?? "low") as TidePhase,
     spiritSecs: props.spiritSecs ?? 9,
     spiritCost: props.spiritCost ?? 20,
     onInteract: props.onInteract,
@@ -432,6 +443,8 @@ export function World3D(props: Props) {
   stateRef.current.paused = props.paused ?? false;
   stateRef.current.active = props.active ?? true;
   stateRef.current.guideIsMain = props.guideIsMain ?? false;
+  stateRef.current.nightMarketOpen = props.nightMarketOpen ?? false;
+  stateRef.current.tidePhase = props.tidePhase ?? "low";
   stateRef.current.spiritSecs = props.spiritSecs ?? 9;
   stateRef.current.spiritCost = props.spiritCost ?? 20;
   stateRef.current.onInteract = props.onInteract;
@@ -593,6 +606,18 @@ export function World3D(props: Props) {
     scene.add(new THREE.AmbientLight(0x3a4f85, 0.45)); // 環境反射已補暗部，ambient 收返唔好洗平陰影
 
     const colliders: AABB[] = [];
+    // 海邊夜話動態閘門（v0.14.0）：更樓燈未著封路（h=6），著咗
+    // 即時放行（h=0.4，playerBoxApplies 判定行得過）；狀態一變
+    // 回傳 true，導航／鏡頭快取即刻失效重建，橙金帶唔會當封路。
+    const gateColliders: SceneAABB[] = [];
+    let gateStateApplied: boolean | null = null;
+    function syncGateColliders(): boolean {
+      const open = stateRef.current.nightMarketOpen;
+      if (open === gateStateApplied) return false;
+      gateStateApplied = open;
+      for (const c of gateColliders) c.h = open ? 0.4 : 6;
+      return true;
+    }
     // 鏡頭專用遮擋（站頂簷篷／招牌）：玩家行得過下面，鏡頭唔准穿入去
     const camBlockers: { minX: number; maxX: number; minZ: number; maxZ: number; yMin: number; yMax: number }[] = [];
     const animated: { obj: THREE.Object3D; fn: (t: number, dt: number) => void }[] = [];
@@ -725,12 +750,13 @@ export function World3D(props: Props) {
     roadTex.wrapS = roadTex.wrapT = THREE.RepeatWrapping;
     roadTex.repeat.set(1, 18);
     const road = new THREE.Mesh(
-      new THREE.PlaneGeometry(11, 156),
+      new THREE.PlaneGeometry(11, 204),
       new THREE.MeshStandardMaterial({ map: roadTex, roughness: 0.36, metalness: 0.18 }), // 濕瀝青：低粗糙度食環境反射
     );
     road.rotation.x = -Math.PI / 2;
+    road.position.z = 24; // v0.10.0 延伸街道：路面中心北移，覆蓋更樓橫巷
     scene.add(road);
-    for (const cz of [-35, 0, 35]) {
+    for (const cz of [-35, 0, 35, 78]) {
       const cross = new THREE.Mesh(
         new THREE.PlaneGeometry(64, 10),
         new THREE.MeshStandardMaterial({ color: 0x2e4069, roughness: 0.4, metalness: 0.15 }),
@@ -765,24 +791,24 @@ export function World3D(props: Props) {
     walkTex.repeat.set(1, 39);
     const walkTopMat = new THREE.MeshStandardMaterial({ map: walkTex, roughness: 0.72, metalness: 0.02 });
     for (const sx of [-8, 8]) {
-      const walk = new THREE.Mesh(new THREE.BoxGeometry(5, 0.18, 156), walkMat);
-      walk.position.set(sx, 0.09, 0);
+      const walk = new THREE.Mesh(new THREE.BoxGeometry(5, 0.18, 204), walkMat);
+      walk.position.set(sx, 0.09, 24);
       scene.add(walk);
-      const walkTop = new THREE.Mesh(new THREE.PlaneGeometry(5, 156), walkTopMat);
+      const walkTop = new THREE.Mesh(new THREE.PlaneGeometry(5, 204), walkTopMat);
       walkTop.rotation.x = -Math.PI / 2;
-      walkTop.position.set(sx, 0.185, 0);
+      walkTop.position.set(sx, 0.185, 24);
       scene.add(walkTop);
     }
     // 路緣光帶：環境冷藍骨架（粉紅留俾招牌同黑貓頸圈，唔同環境撞色）
     for (const [sx, col] of [[-5.65, 0xffb84d], [5.65, 0xffb84d]] as const) { // 路緣暖黃光帶
       const strip = new THREE.Mesh(
-        new THREE.BoxGeometry(0.14, 0.07, 156),
+        new THREE.BoxGeometry(0.14, 0.07, 204),
         new THREE.MeshBasicMaterial({ color: col }),
       );
-      strip.position.set(sx, 0.2, 0);
+      strip.position.set(sx, 0.2, 24);
       scene.add(strip);
-      const halo = reflectionStreak("#ffb84d", 1.5, 156, 0.1);
-      halo.position.set(sx - Math.sign(sx) * 0.7, 0.045, 0);
+      const halo = reflectionStreak("#ffb84d", 1.5, 204, 0.1);
+      halo.position.set(sx - Math.sign(sx) * 0.7, 0.045, 24);
       scene.add(halo);
     }
     // 濕地水窪（高反光暗面 + 霓虹光痕）：只落行車線同行人路，
@@ -810,18 +836,18 @@ export function World3D(props: Props) {
       const slabSide = new THREE.MeshStandardMaterial({ color: 0x6b4a3a, roughness: 0.9 });
       const slabTop = new THREE.MeshStandardMaterial({ color: 0x24365e, roughness: 0.95 });
       const slab = new THREE.Mesh(
-        new THREE.BoxGeometry(35, 1.7, 166),
+        new THREE.BoxGeometry(35, 1.7, 214),
         [slabSide, slabSide, slabTop, slabSide, slabSide, slabSide],
       );
-      slab.position.y = -0.88;
+      slab.position.set(0, -0.88, 24);
       scene.add(slab);
       const trimMat = new THREE.MeshStandardMaterial({ color: 0xfff3d6, roughness: 0.8 });
       for (const tx of [-17.5, 17.5]) {
-        const trim = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.22, 166), trimMat);
-        trim.position.set(tx, -0.02, 0);
+        const trim = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.22, 214), trimMat);
+        trim.position.set(tx, -0.02, 24);
         scene.add(trim);
       }
-      for (const tz of [-83, 83]) {
+      for (const tz of [-83, 131]) {
         const trim = new THREE.Mesh(new THREE.BoxGeometry(35, 0.22, 0.35), trimMat);
         trim.position.set(0, -0.02, tz);
         scene.add(trim);
@@ -833,7 +859,7 @@ export function World3D(props: Props) {
       const leafMats = [0x3e8f5f, 0x4fae72, 0x2e7d5b].map(
         (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.95, flatShading: true }),
       );
-      for (let z = -66; z <= 66; z += 13) {
+      for (let z = -66; z <= 110; z += 13) {
         for (const sx of [-10.3, 10.3]) {
           if (rnd() < 0.3) continue;
           const tz = z + (rnd() - 0.5) * 4;
@@ -1253,10 +1279,10 @@ export function World3D(props: Props) {
 
     for (const side of [-1, 1]) {
       let z = -74;
-      while (z < 74) {
+      while (z < 118) {
         const d = 9 + rnd() * 6;
         const cz = z + d / 2;
-        const nearCross = [-35, 0, 35].some((c) => Math.abs(cz - c) < 8);
+        const nearCross = [-35, 0, 35, 78].some((c) => Math.abs(cz - c) < 8);
         const nearCase =
           (side < 0 && Math.abs(cz - 38) < 9) || (side > 0 && Math.abs(cz + 2) < 10);
         if (!nearCross && !nearCase) {
@@ -1582,36 +1608,36 @@ export function World3D(props: Props) {
       // 雙線軌心 x=±1.9、軌距 1.44，軌床闊 2.3，兩邊留行車線俾車泊。
       const bedMat = new THREE.MeshStandardMaterial({ color: 0x3a4a73, roughness: 0.55, metalness: 0.08 });
       for (const bx of [-1.9, 1.9]) {
-        const bed = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.04, 156), bedMat);
-        bed.position.set(bx, 0.02, 0);
+        const bed = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.04, 204), bedMat);
+        bed.position.set(bx, 0.02, 24);
         scene.add(bed);
         // 軌床邊線：等玩家一眼分到軌道範圍同行車線
         for (const ex of [bx - 1.15, bx + 1.15]) {
           const edge = new THREE.Mesh(
-            new THREE.BoxGeometry(0.07, 0.045, 156),
+            new THREE.BoxGeometry(0.07, 0.045, 204),
             new THREE.MeshBasicMaterial({ color: 0xd8c9a8 }),
           );
-          edge.position.set(ex, 0.022, 0);
+          edge.position.set(ex, 0.022, 24);
           scene.add(edge);
         }
       }
       const railMat = new THREE.MeshStandardMaterial({ color: 0x9fb4c8, roughness: 0.25, metalness: 0.9 });
       for (const rx of [-2.62, -1.18, 1.18, 2.62]) {
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.05, 156), railMat);
-        rail.position.set(rx, 0.055, 0);
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.05, 204), railMat);
+        rail.position.set(rx, 0.055, 24);
         scene.add(rail);
       }
       // 架空電纜：接觸線喺每條軌正上方，橫跨線由兩邊行人路嘅柱拉住，
       // 唔再有冇柱支撐、浮喺半空嘅橫臂。
       const wireMat = new THREE.MeshBasicMaterial({ color: 0x0d1020 });
       for (const wx of [-1.9, 1.9]) {
-        const wire = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 156, 5), wireMat);
+        const wire = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 204, 5), wireMat);
         wire.rotation.x = Math.PI / 2;
-        wire.position.set(wx, 6.3, 0);
+        wire.position.set(wx, 6.3, 24);
         scene.add(wire);
       }
       const poleMat2 = new THREE.MeshStandardMaterial({ color: 0x3a3f47, roughness: 0.6, metalness: 0.5 });
-      for (let pz = -70; pz <= 70; pz += 20) {
+      for (let pz = -70; pz <= 110; pz += 20) {
         for (const px of [-5.9, 5.9]) {
           const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 6.8, 8), poleMat2);
           pole.position.set(px, 3.4, pz);
@@ -1687,7 +1713,7 @@ export function World3D(props: Props) {
 
     // ---------- 斑馬線 / 沙井 / 排水渠（地面立體細節）----------
     {
-      for (const cz of [-35, 0, 35]) {
+      for (const cz of [-35, 0, 35, 78]) {
         for (let i = 0; i < 6; i++) {
           // 斑馬線係油漆：薄薄一層貼路面，過軌嗰陣喺軌床上面、鋼軌下面，
           // 唔係一塊塊板壓住路軌。
@@ -1705,10 +1731,10 @@ export function World3D(props: Props) {
       }
       for (const gx of [-5.25, 5.25]) {
         const drain = new THREE.Mesh(
-          new THREE.BoxGeometry(0.4, 0.05, 156),
+          new THREE.BoxGeometry(0.4, 0.05, 204),
           new THREE.MeshStandardMaterial({ color: 0x0a0e1e, roughness: 0.4, metalness: 0.5 }),
         );
-        drain.position.set(gx, 0.03, 0);
+        drain.position.set(gx, 0.03, 24);
         scene.add(drain);
       }
     }
@@ -1717,7 +1743,7 @@ export function World3D(props: Props) {
     {
       // 裝飾燈籠唔用金色（金色燈籠 = 可玩支線），細粒暗光，唔同標記撞樣
       const lanternCols = ["#ff5c8a", "#2ec4d8", "#9a6ae0", "#ff7a1a"];
-      for (const wz of [46, 8, -26]) {
+      for (const wz of [98, 46, 8, -26]) {
         const curve = new THREE.CatmullRomCurve3([
           new THREE.Vector3(-11, 8.6, wz),
           new THREE.Vector3(-4, 7.5, wz + 0.8),
@@ -1888,7 +1914,7 @@ export function World3D(props: Props) {
 
     // 街燈
     const poleMat = new THREE.MeshStandardMaterial({ color: 0x4a3428, roughness: 0.85, metalness: 0.1 });
-    for (let z = -70; z <= 70; z += 14) {
+    for (let z = -70; z <= 112; z += 14) {
       for (const sx of [-6.2, 6.2]) {
         if ((z / 14) % 2 === 0 && sx > 0) continue;
         if ((z / 14) % 2 !== 0 && sx < 0) continue;
@@ -2314,6 +2340,200 @@ export function World3D(props: Props) {
       const archLight = new THREE.PointLight(0xff5c8a, 45, 28, 1.7);
       archLight.position.set(0, 7, 60);
       scene.add(archLight);
+    }
+
+    // ---------- v0.10.0 延伸街道「更樓橫巷」（牌坊以北 z 72–114）----------
+    // 新街段自己嘅地標：巷口門牌、未開嘅檔口（夜市伏筆）、巷尾更樓。
+    // 全部登記碰撞／遮擋／LOD，同舊街同一套規矩；檔口貼行人路邊，
+    // 唔擋委託點同燈芯收集位。
+    {
+      const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b4a3a, roughness: 0.9 });
+      // 巷口門牌：兩支木柱 + 橫牌，柱喺行人路邊唔擋路
+      for (const px of [-6.6, 6.6]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.45, 5.2, 0.45), woodMat);
+        post.position.set(px, 2.6, 74);
+        scene.add(post);
+        registerOccluder(post, px, 2.6, 74, 0.8);
+        colliders.push({ minX: px - 0.35, maxX: px + 0.35, minZ: 73.65, maxZ: 74.35, h: 5.2 });
+      }
+      const laneSign = new THREE.Mesh(
+        new THREE.PlaneGeometry(8.6, 1.5),
+        new THREE.MeshBasicMaterial({ map: neonTexCached("更樓橫巷", "#ffb84d", false), side: THREE.DoubleSide }),
+      );
+      laneSign.position.set(0, 4.9, 74);
+      scene.add(laneSign);
+      registerOccluder(laneSign, 0, 4.9, 74, 3.4);
+      camBlockers.push({ minX: -4.4, maxX: 4.4, minZ: 73.7, maxZ: 74.3, yMin: 4.1, yMax: 5.7 });
+      const laneHalo = glowSprite("#ffb84d", 11);
+      laneHalo.position.copy(laneSign.position);
+      laneHalo.material.opacity = 0.2;
+      scene.add(laneHalo);
+      registerLod(laneHalo, 0, 74, 70);
+
+      // 更樓夜市四檔（v0.11.0）：數據嚟自 nightMarket.ts，同互動
+      // 標記／購買判定同一份。更樓燈未著：拉閘 + 門口未點細燈；
+      // 開檔：拉閘升起、櫃檯貨品、招牌同暖光亮起（animated 跟
+      // stateRef.nightMarketOpen 即時切換，唔使重建場景）。
+      for (const def of NIGHT_MARKET_STALLS) {
+        const sx = def.body.x;
+        const sz = def.body.z;
+        const face = sx < 0 ? 1 : -1; // 檔口面向街道中心
+        const stall = new THREE.Group();
+        const body = new THREE.Mesh(
+          new THREE.BoxGeometry(2.2, 2.3, 3.4),
+          new THREE.MeshStandardMaterial({ color: 0x8a7a68, roughness: 0.85 }),
+        );
+        body.position.y = 1.15;
+        stall.add(body);
+        const shutter = new THREE.Mesh(
+          new THREE.BoxGeometry(0.08, 1.9, 3.0),
+          new THREE.MeshStandardMaterial({ color: 0x9fb4c8, roughness: 0.45, metalness: 0.6 }),
+        );
+        shutter.position.set(face * 1.14, 1.05, 0);
+        stall.add(shutter);
+        const canopy = new THREE.Mesh(
+          new THREE.BoxGeometry(3.0, 0.12, 3.9),
+          new THREE.MeshStandardMaterial({ color: def.canopyColor, roughness: 0.9, flatShading: true }),
+        );
+        canopy.position.set(face * 0.35, 2.62, 0);
+        canopy.rotation.z = sx < 0 ? -0.14 : 0.14;
+        stall.add(canopy);
+        // 門口細燈：未開檔係暗暖波，開檔變亮（animated 切換顏色）
+        let lampMat = new THREE.MeshBasicMaterial({ color: 0x8a7a5a });
+        const lampBall = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 8), lampMat);
+        lampBall.position.set(face * 1.45, 2.25, 1.5);
+        stall.add(lampBall);
+        // 開檔先見到嘅：招牌、櫃檯、貨品小盒、暖光暈
+        const openGroup = new THREE.Group();
+        const sign = new THREE.Mesh(
+          new THREE.PlaneGeometry(2.9, 0.72),
+          new THREE.MeshBasicMaterial({ map: neonTexCached(def.name, def.signColor, false), side: THREE.DoubleSide }),
+        );
+        sign.position.set(face * 1.32, 2.95, 0);
+        sign.rotation.y = face > 0 ? Math.PI / 2 : -Math.PI / 2;
+        openGroup.add(sign);
+        const counter = new THREE.Mesh(
+          new THREE.BoxGeometry(0.7, 0.95, 3.1),
+          new THREE.MeshStandardMaterial({ color: 0x6b4a3a, roughness: 0.85 }),
+        );
+        counter.position.set(face * 1.35, 0.48, 0);
+        openGroup.add(counter);
+        for (let gi = 0; gi < 4; gi++) {
+          const goods = new THREE.Mesh(
+            new THREE.BoxGeometry(0.42, 0.34, 0.55),
+            new THREE.MeshStandardMaterial({
+              color: [0xf2b83c, 0xff8fab, 0x7fe0c3, 0xffd98a][gi]!,
+              roughness: 0.7, flatShading: true,
+            }),
+          );
+          goods.position.set(face * 1.35, 1.13, -1.15 + gi * 0.77);
+          openGroup.add(goods);
+        }
+        const stallGlow = glowSprite(def.signColor, 5.2);
+        stallGlow.position.set(face * 1.7, 1.9, 0);
+        stallGlow.material.opacity = 0.3;
+        openGroup.add(stallGlow);
+        openGroup.visible = false;
+        stall.add(openGroup);
+        stall.position.set(sx, 0.18, sz);
+        scene.add(stall);
+        registerOccluder(stall, sx, 1.4, sz, 2.1);
+        // registerOccluder 會 clone 材質：細燈顏色要改 clone 嗰份
+        lampMat = lampBall.material as THREE.MeshBasicMaterial;
+        registerLod(stall, sx, sz, 62);
+        colliders.push({ minX: sx - 1.25, maxX: sx + 1.25, minZ: sz - 1.8, maxZ: sz + 1.8, h: 2.9 });
+        // 開檔狀態即時切換：拉閘升到簷底、招牌櫃檯出現、細燈點著
+        let appliedOpen: boolean | null = null;
+        animated.push({
+          obj: stall,
+          fn: () => {
+            const open = stateRef.current.nightMarketOpen;
+            if (open === appliedOpen) return;
+            appliedOpen = open;
+            openGroup.visible = open;
+            shutter.position.y = open ? 2.18 : 1.05;
+            shutter.scale.y = open ? 0.32 : 1;
+            lampMat.color.set(open ? 0xffe9b8 : 0x8a7a5a);
+          },
+        });
+      }
+      // 夜市燈籠串：橫巷上空四排暖燈，開檔先亮（裝飾光，唔扮標記）
+      {
+        const stringGroup = new THREE.Group();
+        const bulbGeo = new THREE.SphereGeometry(0.14, 8, 6);
+        const bulbMats = [0xffb84d, 0xff8fab, 0x7fe0c3, 0xffd98a].map(
+          (c) => new THREE.MeshBasicMaterial({ color: c }),
+        );
+        for (const rowZ of [84, 92, 100, 108]) {
+          for (let bi = 0; bi < 9; bi++) {
+            const bx = -7.2 + bi * 1.8;
+            const sag = Math.sin((bi / 8) * Math.PI) * 0.55;
+            const bulb = new THREE.Mesh(bulbGeo, bulbMats[bi % bulbMats.length]!);
+            bulb.position.set(bx, 4.6 - sag, rowZ);
+            stringGroup.add(bulb);
+          }
+        }
+        stringGroup.visible = false;
+        scene.add(stringGroup);
+        registerLod(stringGroup, 0, 96, 70);
+        let appliedStrings: boolean | null = null;
+        animated.push({
+          obj: stringGroup,
+          fn: () => {
+            const open = stateRef.current.nightMarketOpen;
+            if (open === appliedStrings) return;
+            appliedStrings = open;
+            stringGroup.visible = open;
+          },
+        });
+      }
+
+      // 巷尾更樓：石砌塔身 + 尖頂 + 暖黃窗 + 更樓牌，係橫巷嘅視覺終點
+      const tower = new THREE.Group();
+      const towerBody = new THREE.Mesh(
+        new THREE.CylinderGeometry(2.0, 2.7, 11, 8),
+        new THREE.MeshStandardMaterial({ color: 0x7a6a58, roughness: 0.95, flatShading: true }),
+      );
+      towerBody.position.y = 5.5;
+      tower.add(towerBody);
+      const towerRoof = new THREE.Mesh(
+        new THREE.ConeGeometry(3.1, 2.6, 8),
+        new THREE.MeshStandardMaterial({ color: 0x8a3a3a, roughness: 0.9, flatShading: true }),
+      );
+      towerRoof.position.y = 12.3;
+      tower.add(towerRoof);
+      const towerWin = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.9, 1.3),
+        new THREE.MeshBasicMaterial({ color: 0xffd98a }),
+      );
+      towerWin.position.set(0, 8.6, -2.18);
+      towerWin.rotation.y = Math.PI;
+      tower.add(towerWin);
+      const towerSign = new THREE.Mesh(
+        new THREE.PlaneGeometry(2.6, 0.85),
+        new THREE.MeshBasicMaterial({ map: neonTexCached("更樓", "#ffb84d", false), side: THREE.DoubleSide }),
+      );
+      towerSign.position.set(0, 4.6, -2.62);
+      tower.add(towerSign);
+      const towerHalo = glowSprite("#ffb84d", 9);
+      towerHalo.position.set(0, 8.6, -2.6);
+      towerHalo.material.opacity = 0.22;
+      tower.add(towerHalo);
+      tower.position.set(-8.6, 0, 112);
+      scene.add(tower);
+      registerOccluder(tower, -8.6, 6, 112, 3.4);
+      colliders.push({ minX: -11.4, maxX: -5.8, minZ: 109.2, maxZ: 114.8, h: 13 });
+      // v0.14.0 新區「海邊夜話」：更樓以北海濱長廊成組建造
+      // （潮汐門霧簾、長廊、海面小艇、碼頭、店舖、燈塔、潮鐘），
+      // 分區顯示同動態閘門喺 seasideScene 入面，唔塞大呢個檔。
+      buildSeasideScene({
+        scene, colliders, camBlockers, animated, registerOccluder,
+        glowSprite, neonTex: neonTexCached, canvasTex, reflectionStreak,
+        isOpen: () => stateRef.current.nightMarketOpen,
+        tidePhase: () => stateRef.current.tidePhase,
+        playerZ: () => S.pos.z,
+        gateColliders,
+      });
     }
 
     // ---------- 街頭道具：飲品機 / 報紙檔 / 紙紮舖櫥窗 ----------
@@ -2925,6 +3145,7 @@ export function World3D(props: Props) {
 
     // 貓道：簷篷木板路，黑貓可以跳上去行（垂直探索）
     const CAT_PATHS: { x: number; z0: number; z1: number; h: number }[] = [
+      { x: -9.5, z0: 160, z1: 140, h: 2.6 }, // v0.14.0 望海貓道（海邊夜話）
       { x: -9.5, z0: 44, z1: 24, h: 2.6 },
       { x: 9.5, z0: 20, z1: 0, h: 2.6 },
       { x: 9.5, z0: -20, z1: -40, h: 2.6 },
@@ -3628,7 +3849,6 @@ export function World3D(props: Props) {
       groundYAt(S.pos.x, S.pos.z) + 1.8 + Math.sin(S.pitch) * CAM_DIST_DEFAULT,
       S.pos.z + Math.cos(S.pitch) * CAM_DIST_DEFAULT,
     );
-    let recenterTargetYaw: number | null = null;
     let turnaroundT = 0;
     let autoStuckT = 0;
     let autoRepathed = false;
@@ -3640,9 +3860,10 @@ export function World3D(props: Props) {
     // 唔再 W／A 唔郁要跳先走得。高度層（平台上唔俾推、簷篷底
     // 行得過）喺 engine playerBoxApplies 統一判定。
     function collide(nx: number, nz: number) {
+      syncGateColliders();
       return resolvePlayerCollision({ x: nx, z: nz }, colliders, {
         radius: 0.48,
-        bounds: { minX: -27, maxX: 27, minZ: -70, maxZ: 72 },
+        bounds: { minX: -27, maxX: 27, minZ: -70, maxZ: 178 },
         groundYAt,
       });
     }
@@ -3672,6 +3893,7 @@ export function World3D(props: Props) {
     // 低矮障礙（車、木箱）頂高寫喺 yMax，鏡頭越得過唔無故拉近。
     let cameraBoxesCache: CameraBox[] | null = null;
     function cameraBoxes(): CameraBox[] {
+      if (syncGateColliders()) cameraBoxesCache = null;
       if (!cameraBoxesCache) {
         cameraBoxesCache = [
           ...colliders.map((c): CameraBox => ({
@@ -3694,7 +3916,7 @@ export function World3D(props: Props) {
         // minDistance 只係希望距離：牆近過佢就停喺牆前，唔入牆湊數；
         // 視線太短由 chooseSafeCameraYaw 繞安全角度（v0.9.1）
         minDistance: 3.2,
-        bounds: { minX: -30, maxX: 30, minY: 0.7, minZ: -74, maxZ: 76 },
+        bounds: { minX: -30, maxX: 30, minY: 0.7, minZ: -74, maxZ: 184 },
       });
       return new THREE.Vector3(resolved.position.x, resolved.position.y, resolved.position.z);
     }
@@ -3704,7 +3926,7 @@ export function World3D(props: Props) {
       p.set(
         Math.max(-30, Math.min(30, out.x)),
         Math.max(0.7, out.y),
-        Math.max(-74, Math.min(76, out.z)),
+        Math.max(-74, Math.min(184, out.z)),
       );
     }
 
@@ -3712,6 +3934,7 @@ export function World3D(props: Props) {
     // 低矮雪糕筒唔計）；橙金帶同雙擊自動行共用同一套可行路徑。
     let navBoxesCache: NavBox[] | null = null;
     function navBoxes(): NavBox[] {
+      if (syncGateColliders()) { navBoxesCache = null; navCache.clear(); }
       if (!navBoxesCache) {
         navBoxesCache = colliders
           .filter((c) => (c.yMin === undefined || c.yMin <= 1.85) && (c.h === undefined || c.h > 0.9))
@@ -3731,6 +3954,7 @@ export function World3D(props: Props) {
       { path: Vec2[]; failPos: Vec2 | null }
     >();
     function sharedNavPath(target: Vec2): Vec2[] | null {
+      if (syncGateColliders()) { navBoxesCache = null; navCache.clear(); }
       const key = `${target.x.toFixed(1)}:${target.z.toFixed(1)}`;
       const entry = navCache.get(key);
       if (entry && entry.path.length >= 2) {
@@ -3827,7 +4051,7 @@ export function World3D(props: Props) {
       if (!ray.ray.intersectPlane(plane, hit)) return;
       const clicked = {
         x: Math.max(-24, Math.min(24, hit.x)),
-        z: Math.max(-68, Math.min(70, hit.z)),
+        z: Math.max(-68, Math.min(178, hit.z)),
       };
       // 雙擊吸附（v0.9.1 收窄）：淨係雙擊調查位／主線／街坊／
       // 收集 3.4 米內先吸附，行到停低距離自動停，唔衝過龍、
@@ -3895,12 +4119,18 @@ export function World3D(props: Props) {
       const W = cv.width;
       const H = cv.height;
       const mx = (x: number) => ((x + 30) / 60) * W;
-      const mz = (z: number) => ((z + 76) / 152) * H;
+      const mz = (z: number) => ((z + 76) / 262) * H; // v0.14.0 海邊夜話入小地圖（z -76–186）
       g.fillStyle = "#fff6e3";
       g.fillRect(0, 0, W, H);
       g.fillStyle = "#d9c9a8";
       g.fillRect(mx(-5.5), 0, mx(5.5) - mx(-5.5), H);
-      for (const cz of [-35, 0, 35]) g.fillRect(0, mz(cz - 5), W, mz(cz + 5) - mz(cz - 5));
+      for (const cz of [-35, 0, 35, 78]) g.fillRect(0, mz(cz - 5), W, mz(cz + 5) - mz(cz - 5));
+      // 海邊夜話：東邊海面 + 碼頭 + 長廊底色，一眼分到新區
+      g.fillStyle = "#7fc4dc";
+      g.fillRect(mx(11), mz(114), mx(30) - mx(11), mz(182) - mz(114));
+      g.fillStyle = "#c9a87a";
+      g.fillRect(mx(-11), mz(114), mx(11) - mx(-11), mz(178) - mz(114));
+      g.fillRect(mx(11), mz(146), mx(21.4) - mx(11), mz(154) - mz(146));
       g.fillStyle = "#a8b8dc";
       for (const c of colliders) {
         g.fillRect(mx(c.minX), mz(c.minZ), Math.max(2, mx(c.maxX) - mx(c.minX)), Math.max(2, mz(c.maxZ) - mz(c.minZ)));
@@ -4004,6 +4234,9 @@ export function World3D(props: Props) {
       g.fillStyle = "#4a2c1a";
       g.font = "bold 10px sans-serif";
       g.fillText("北", 5, 13);
+      g.fillStyle = "#0e5a74";
+      g.fillText("海邊夜話", mx(-10), mz(120));
+      g.fillText("燈塔", mx(-16), mz(174));
     }
 
     const loop = () => {
@@ -4179,7 +4412,13 @@ export function World3D(props: Props) {
           walkPhase += dt * 13;
         } else if (moveVec) {
           moving = true;
-          const speed = (running ? 9.5 : 5.6) * moveVec.magnitude;
+          // 潮汐岔路：漲潮礁石路浸住水，行慢四成但永遠行得返
+          // 出嚟（唔封路唔夾人）；退潮／轉潮照常速度。
+          const reefSlow =
+            S.tidePhase === "high" && inReefPath(S.pos.x, S.pos.z)
+              ? REEF_HIGH_TIDE_SPEED
+              : 1;
+          const speed = (running ? 9.5 : 5.6) * moveVec.magnitude * reefSlow;
           const moveDist = speed * dt;
           moveWithSlide(moveVec.dir.x * moveDist, moveVec.dir.z * moveDist);
           const targetFacing = Math.atan2(moveVec.dir.x, moveVec.dir.z);
@@ -4236,7 +4475,7 @@ export function World3D(props: Props) {
               ],
               {
                 radius: 0.48,
-                bounds: { minX: -27, maxX: 27, minZ: -70, maxZ: 72 },
+                bounds: { minX: -27, maxX: 27, minZ: -70, maxZ: 178 },
                 groundYAt,
               },
             );
@@ -4454,7 +4693,6 @@ export function World3D(props: Props) {
           camPos.set(safeRecenter.position.x, safeRecenter.position.y, safeRecenter.position.z);
           pushCameraOut(camPos);
           S.recenter = false;
-          recenterTargetYaw = null;
         }
         // 貓道落點預覽跟住玩家
         {
@@ -4472,7 +4710,6 @@ export function World3D(props: Props) {
         }
         // 面向箭嘴跟黑貓：企喺腳前指向 facing，行緊更光
         {
-          const gy = groundYAt(S.pos.x, S.pos.z);
           facingArrow.position.set(
             S.pos.x + Math.sin(facing) * 1.18,
             surfaceYAt(S.pos.x + Math.sin(facing) * 1.18, S.pos.z + Math.cos(facing) * 1.18) + 0.06,
@@ -5340,6 +5577,20 @@ export function World3D(props: Props) {
           style={{ borderRadius: 999, borderWidth: 2, background: "rgba(255,246,227,.92)", borderColor: "rgba(242,184,60,.9)" }}
         >
           ◆ 巡夜記憶「{anchorToast.label}」經驗 +10 · {anchorToast.memory}
+        </p>
+      )}
+
+      {/* 潮汐芯片（v0.17.0）：只喺海邊夜話範圍出，講明邊條路開 */}
+      {props.tideChip && !props.focusObjective && (
+        <p
+          role="status"
+          className="glass w-max max-w-full truncate px-3 py-1 text-center text-[11px] font-black"
+          style={{
+            borderRadius: 999, borderWidth: 2,
+            background: "rgba(230,248,252,.92)", borderColor: "rgba(46,196,216,.9)", color: "#0e5a6e",
+          }}
+        >
+          {props.tideChip}
         </p>
       )}
 

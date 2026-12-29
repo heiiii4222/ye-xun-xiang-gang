@@ -27,7 +27,10 @@
 //   game/firstCase.ts 第一案垂直切片邏輯（節奏／獎勵／評價）。
 //   game/balance.ts  跨系統平衡數值常數集中地（調數只改呢度）。
 //   game/growth.ts   成長系統邏輯（四槽／配裝／天賦／清單）。
-//   game/mainlineB.ts 主線 B 事實推算（凍結中，唔加新章住）。
+//   game/mainlineB.ts 主線 B 四章事實推算（步驟由事實推導，
+//                    寫名／留白、敲鑼／陪等、送上車／留燈都唔鎖結局）。
+//   game/nightMarket.ts 更樓夜市檔口／購買／熟客印章純邏輯。
+//   MainlineBCard.tsx 主線 B 任務卡＋招領板掣 UI（只顯示，唔寫存檔）。
 //   game/equipment.ts 裝備／背包／掉落純邏輯（套裝／效果表／
 //                    加權比較／辨識分解／掉落抽取，rng 可注入）。
 //   game/progression.ts 成長結算（三圍即時計／經驗升級／統一派獎）。
@@ -1416,7 +1419,8 @@ export function findNavPath(
 ): Vec2[] {
   const inflate = opts.inflate ?? 0.55;
   if (navLineClear(from, to, boxes, inflate)) return [{ ...from }, { ...to }];
-  const bounds = opts.bounds ?? { minX: -13, maxX: 13, minZ: -72, maxZ: 74 };
+  // v0.14.0 海邊夜話：導航範圍北延到燈塔（z 178），東延到碼頭（x 21）
+  const bounds = opts.bounds ?? { minX: -13, maxX: 23, minZ: -72, maxZ: 180 };
   const cell = opts.cell ?? 1;
   const nx = Math.max(2, Math.floor((bounds.maxX - bounds.minX) / cell) + 1);
   const nz = Math.max(2, Math.floor((bounds.maxZ - bounds.minZ) / cell) + 1);

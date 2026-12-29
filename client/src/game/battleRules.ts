@@ -18,6 +18,7 @@ import { isEquippedId } from "./growth";
 import { hasTalent, type GameState } from "./save";
 import { DEDUCTION_THRESHOLDS, FOCUS_MAX, TRAM_PERIOD } from "./balance";
 import type { DropResult } from "./equipment";
+import { stanceMods, stanceResonance, type StanceId } from "./stance";
 
 /** 3D 戰鬥站位：Battle3D 回報，規則喺呢度用（band + cover + 距離）。 */
 export type BattleBand = "near" | "mid" | "far";
@@ -104,6 +105,8 @@ export interface Battle {
   quick: boolean;
   /** 已用主動技 id（每場每個一次） */
   activesUsed: string[];
+  /** 已用夜巡技法 id（每場每招一次，v0.19.0 三線共用工具） */
+  techniquesUsed: string[];
   /** 屏息潛行（潛行類參考）：冷卻循環數；潛行後下一次調查真相加成 */
   stealthCooldown: number;
   stealthBonus: boolean;
@@ -158,32 +161,56 @@ export function noiseFor(kind: string, turn: number): number {
     : kind === "dodge" ? 3
     : kind === "soothe" ? 2
     : kind === "stealth" ? -25
-    : 0;
+    : 0; // 夜巡技法暴露變化係寫明嘅實際總數，唔再疊噪音（見 applyExposure exactDelta）
   // 三更起夜深人靜：正噪音傳得遠 ×1.5（降暴露嘅潛行唔受影響）
   return base > 0 && nightWatchFor(turn).index >= 2 ? Math.ceil(base * 1.5) : base;
 }
-export function exposureMods(exposure: number, lampOn: boolean) {
+export function exposureMods(
+  exposure: number,
+  lampOn: boolean,
+  stance: StanceId = "balanced",
+  resonance = false,
+) {
   const tier = exposureTier(exposure);
+  const sm = stanceMods(stance, exposure, lampOn, resonance);
   return {
     tier,
-    /** 反擊修正：暴露 +1、眾目 +2；熄燈暗處難捉 −1 */
-    counter: (tier >= 2 ? tier - 1 : 0) + (lampOn ? 0 : -1),
+    /** 反擊修正：暴露 +1、眾目 +2；熄燈暗處難捉 −1；再加打法修正 */
+    counter: (tier >= 2 ? tier - 1 : 0) + (lampOn ? 0 : -1) + sm.counter,
     /** 調查成功率修正：開燈 +8／熄燈 −8，暴露越高線索越照得清（每級 +3） */
-    investigateChance: (lampOn ? 8 : -8) + tier * 3,
+    investigateChance: (lampOn ? 8 : -8) + tier * 3 + sm.investigateChance,
     /** 調查真相修正：燈下睇得清 */
-    investigateTruth: (lampOn ? 4 : 0) + tier * 2,
+    investigateTruth: (lampOn ? 4 : 0) + tier * 2 + sm.investigateTruth,
     /** 安撫成功率修正：熄燈 +8、隱蔽 +4；眾目圍觀 −10 */
-    sootheChance: (lampOn ? 0 : 8) + (tier === 0 ? 4 : tier === 3 ? -10 : 0),
-    /** 攻擊修正：開燈照住弱點 +3 */
-    attack: lampOn ? 3 : 0,
+    sootheChance: (lampOn ? 0 : 8) + (tier === 0 ? 4 : tier === 3 ? -10 : 0) + sm.sootheChance,
+    /** 攻擊修正：開燈照住弱點 +3，再加打法修正（熄燈潛行 −3 等） */
+    attack: (lampOn ? 3 : 0) + sm.attack,
   };
+}
+
+/** 玩家打法共鳴（裝備／天賦）：戰鬥結算同顯示共用，唔使逐處重計 */
+export function gameStanceResonance(game: GameState): boolean {
+  return stanceResonance(game.stance, game.equippedSlots, game.equippedTalents);
 }
 /** 每招結算後推暴露值：噪音 + 燈火 tick，跨級出 log，首次衝入眾目引增援。
  *  推理／夜間規律定格唔經呢度（靜靜諗嘢唔加噪音）。 */
-export function applyExposure(b: Battle, kind: string, inCover: boolean): void {
+export function applyExposure(
+  b: Battle,
+  kind: string,
+  inCover: boolean,
+  stance: StanceId = "balanced",
+  exactDelta?: number,
+): void {
   const before = exposureTier(b.exposure);
-  let delta = noiseFor(kind, b.turn) + (b.lampOn ? 6 : -6);
-  if (inCover && delta > 0) delta = Math.ceil(delta / 2);
+  // 打法暴露升降：提燈／眾目升得快、熄燈潛行跌得快（掩體減半照舊）。
+  // 夜巡技法傳 exactDelta：顯示幾多就變幾多，唔疊噪音／燈火 tick／
+  // 打法升降，掣面數字同結算永遠對得上；跨級 log 同增援照舊。
+  let delta =
+    exactDelta ??
+    noiseFor(kind, b.turn) +
+      (b.lampOn ? 6 : -6) +
+      stanceMods(stance, b.exposure, b.lampOn).exposureDelta;
+  if (exactDelta === undefined && inCover && delta > 0) delta = Math.ceil(delta / 2);
   b.exposure = Math.max(0, Math.min(100, b.exposure + delta));
   b.exposurePeak = Math.max(b.exposurePeak, b.exposure);
   const after = exposureTier(b.exposure);
@@ -207,7 +234,9 @@ export function investigateChance(
   stats: { knowledge: number },
   battle?: { exposure: number; lampOn: boolean },
 ): number {
-  const lamp = battle ? exposureMods(battle.exposure, battle.lampOn).investigateChance : 0;
+  const lamp = battle
+    ? exposureMods(battle.exposure, battle.lampOn, game.stance, gameStanceResonance(game)).investigateChance
+    : 0;
   return Math.max(
     5,
     Math.min(
@@ -232,7 +261,7 @@ export function sootheChance(
   zone?: BattleZone,
 ): number {
   if (battle.truth >= 85) return 100;
-  const lamp = exposureMods(battle.exposure ?? 20, battle.lampOn ?? true).sootheChance;
+  const lamp = exposureMods(battle.exposure ?? 20, battle.lampOn ?? true, game.stance, gameStanceResonance(game)).sootheChance;
   const weakVoice = battle.revealed && battle.guardTurns === 0 && battle.loc.weakness === "voice";
   // 3D 站位：貼身安撫聲到心到 +10%，拉太遠把聲散咗 −15%
   const zoneAdj = zone?.band === "near" ? 10 : zone?.band === "far" ? -15 : 0;
@@ -317,7 +346,7 @@ export function counterRange(
     b.loc.attack +
     (b.phase2 ? 1 : 0) +
     mods.counter +
-    exposureMods(b.exposure ?? 20, b.lampOn ?? true).counter +
+    exposureMods(b.exposure ?? 20, b.lampOn ?? true, game.stance, gameStanceResonance(game)).counter +
     (b.loc.ruleId === "long-road" && kind === "investigate" ? 1 : 0);
   const reduce =
     (game.skills.includes("p2") ? 1 : 0) +

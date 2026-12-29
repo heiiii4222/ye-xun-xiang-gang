@@ -43,8 +43,14 @@ import {
   repairSubset,
 } from "./engine";
 import { COLLECTIBLES, PLAYER_START, SIDE_QUESTS, STREET_EVENTS } from "./quests";
-import { normalizeMainlineBFacts, type MainlineBFact } from "./mainlineB";
+import {
+  normalizeMainlineBFacts,
+  unknownMainlineBFacts,
+  type MainlineBFact,
+} from "./mainlineB";
 import { ANOMALIES, NOTE_FRAGMENTS, PATROL_ANCHORS } from "./streetContent";
+import { normalizeMarket, type MarketState } from "./nightMarket";
+import { normalizeStance, type StanceId } from "./stance";
 
 // ---------- 存檔（版本號 + 遷移） ----------
 export interface GameState {
@@ -128,6 +134,13 @@ export interface GameState {
   talents: string[];
   /** 天賦已裝備（同時最多 3 個，Keystone 最多 1 個＝被動位） */
   equippedTalents: string[];
+  /** 更樓夜市（v0.11.0／v0.12.0）：帶住邊款小食 buff、幫襯過
+   *  邊幾檔、熟客印章同逐檔次數。舊存檔遷移補空／補印，格式 v2。 */
+  market: MarketState;
+  /** 夜巡打法（v0.16.0 燈火配裝）：均衡／提燈查案／熄燈潛行／
+   *  眾目借勢，成長頁免費切換。舊存檔冇呢欄遷移補均衡，
+   *  玩法同之前完全一樣，格式維持 v2。 */
+  stance: StanceId;
 }
 
 /** 天賦生效判定：裝備咗先生效，解鎖咗唔裝唔生效（UI 寫明） */
@@ -189,6 +202,8 @@ export function newGame(name: string, classId: ClassId): GameState {
     activeSlots: [null, null],
     talents: [],
     equippedTalents: [],
+    market: { buff: null, bought: [], stamps: 0, visits: {} },
+    stance: "balanced",
   };
 }
 
@@ -354,10 +369,13 @@ export function migrateWithReportDetailed(raw: unknown): SaveOpenDetailed {
   if (sliceChoiceRaw && !sliceChoice)
     repairs.push("第一案選擇未完成 3 調查位 + 2 靈視就已記錄，已清走俾你跟次序再揀");
 
-  // 驗證原則：逐欄位重建，唔 spread 未驗證嘅存檔物件入狀態——
-  // 未知欄位丟棄、未知 id 過濾（engine.knownIds）、數值 clamp、
-  // 跨欄位 id 一致性修復（上面 1-7）。舊版存檔缺嘅新欄位由 base
-  // 預設補齊，呢個就係遷移；version 永遠寫返當前版。
+  // 驗證原則：已知欄位逐欄重建，唔 spread 未驗證嘅已知欄位
+  // 入狀態——未知 id 過濾（engine.knownIds）、數值 clamp、
+  // 跨欄位 id 一致性修復（上面 1-7）。未知頂層欄位（未來版
+  // 新狀態）原封保留（v0.12.1，見下面 game 組裝後），舊版
+  // 讀寫唔准丟棄到新進度消失、可重複領獎。舊版存檔缺嘅
+  // 新欄位由 base 預設補齊，呢個就係遷移；version 永遠
+  // 寫返當前版。
   // 12. 成長配裝：主動技槽只收已學主動技；天賦鏈／點數／裝備上限驗證
   const learnedSkills = ids(s.skills, skillIds, "技能");
   const activeNorm = normalizeActiveSlots(s.activeSlots, learnedSkills);
@@ -404,6 +422,10 @@ export function migrateWithReportDetailed(raw: unknown): SaveOpenDetailed {
     streetEventsSeen: ids(s.streetEventsSeen, eventIds, "街頭事件記錄"),
     innerTruths: inner.kept,
     teaBuff: s.teaBuff === true,
+    // 夜市狀態：未知 buff／檔口 id 清走，舊存檔補空
+    market: normalizeMarket(s.market),
+    // 夜巡打法：未知值返均衡，舊存檔冇呢欄都係均衡
+    stance: normalizeStance((s as { stance?: unknown }).stance),
     altNight: s.altNight === true && allClearedSave,
     acceptedQuests: accepted.kept,
     retainedTruth: knownIdNumbers(s.retainedTruth, locIds, 0, 20),
@@ -451,23 +473,36 @@ export function migrateWithReportDetailed(raw: unknown): SaveOpenDetailed {
     ).kept,
     // 夜巡筆記碎片：舊存檔冇呢欄補空陣列；未知／重複 id 清走並報告
     noteFragments: ids(s.noteFragments, noteIds, "夜巡筆記碎片記錄"),
-    // 主線 B 事實：舊存檔補空；未知／重複清走，唔成立嘅組合
+    // 主線 B 事實：舊存檔補空；垃圾／重複清走，唔成立嘅組合
     // （交還咗但未接）由 normalize 補返前置事實，唔卡關。
+    // 形狀似未來章節嘅未知事實（mb5-…）原封保留（v0.12.1），
+    // 舊版讀寫唔丟棄新章節進度；進度推算唔理佢哋。
     mainlineB: (() => {
       const normalized = normalizeMainlineBFacts(s.mainlineB);
+      const unknown = unknownMainlineBFacts(s.mainlineB);
       if (Array.isArray(s.mainlineB)) {
-        // 只計真係清走嘅未知／重複；補返前置事實令陣列變長
-        // 唔係清走，唔好計到負數（audit P2）。
-        const knownUnique = new Set(
-          s.mainlineB.filter((f) => typeof f === "string" && normalized.includes(f as MainlineBFact)),
+        // 只計真係清走嘅垃圾／重複；補返前置事實令陣列變長
+        // 唔係清走，唔好計到負數（audit P2）。保留嘅未知
+        // 未來事實唔計清走。
+        const keptUnique = new Set(
+          s.mainlineB.filter(
+            (f) =>
+              typeof f === "string" &&
+              (normalized.includes(f as MainlineBFact) || unknown.includes(f)),
+          ),
         ).size;
-        const removed = s.mainlineB.length - knownUnique;
+        const removed = s.mainlineB.length - keptUnique;
         if (removed > 0)
           repairs.push(`主線 B 記錄有 ${removed} 個唔存在或重複嘅事實，已清走`);
-        if (normalized.length > knownUnique)
+        const knownPresent = new Set(
+          s.mainlineB.filter(
+            (f) => typeof f === "string" && normalized.includes(f as MainlineBFact),
+          ),
+        ).size;
+        if (normalized.length > knownPresent)
           repairs.push("主線 B 記錄缺前置事實，已按進度補返，唔會卡關");
       }
-      return normalized;
+      return [...normalized, ...unknown];
     })(),
     pos:
       s.pos &&
@@ -475,9 +510,27 @@ export function migrateWithReportDetailed(raw: unknown): SaveOpenDetailed {
       Number.isFinite(s.pos.x) &&
       typeof s.pos.z === "number" &&
       Number.isFinite(s.pos.z)
-        ? { x: Math.max(-27, Math.min(27, s.pos.x)), z: Math.max(-70, Math.min(72, s.pos.z)) }
+        ? { x: Math.max(-27, Math.min(27, s.pos.x)), z: Math.max(-70, Math.min(178, s.pos.z)) } // v0.14.0 海邊夜話：新區位置跨更保留
         : base.pos,
   };
+  // 未知頂層欄位保留（v0.12.1）：呢版未識嘅欄位好可能係
+  // 未來版新狀態（新章節選擇、印章之類），原封帶住寫返，
+  // 舊版讀寫唔准丟棄到進度消失、可重複領獎。已知欄位
+  // 一律用上面驗證後嘅值，唔俾原檔覆寫；危險 key 唔保留。
+  const knownKeys = new Set(Object.keys(base));
+  let preserved = 0;
+  for (const [key, value] of Object.entries(s)) {
+    if (
+      knownKeys.has(key) ||
+      key === "__proto__" ||
+      key === "constructor" ||
+      key === "prototype"
+    ) {
+      continue;
+    }
+    (game as unknown as Record<string, unknown>)[key] = value;
+    if (++preserved >= 32) break;
+  }
   return {
     ok: true,
     game,
